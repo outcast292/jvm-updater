@@ -88,4 +88,21 @@ class StoreTest {
         String result = store.locked(() -> store.locked(() -> "inner"));
         assertEquals("inner", result);
     }
+
+    @Test
+    void keepsWhatANewerLauncherWroteAndTracksLaunchers() throws IOException {
+        Store store = new Store(root);
+        store.update(state -> new Store.State("1.0.0", null, null, Set.of()));
+        Files.writeString(root.resolve("state"), Files.readString(root.resolve("state")) + "from-the-future=yes\n");
+
+        store.update(state -> state.withPending("1.1.0"));
+        store.recordLauncher("0.3.0");
+        store.recordLauncher("0.2.0");
+        store.markLauncherBad("0.4.0");
+
+        assertTrue(Files.readString(root.resolve("state")).contains("from-the-future=yes"));
+        assertEquals("1.1.0", store.read().pending());
+        assertEquals("0.3.0", store.provenLauncher(), "only ever goes up");
+        assertEquals(Set.of("0.4.0"), store.badLaunchers());
+    }
 }

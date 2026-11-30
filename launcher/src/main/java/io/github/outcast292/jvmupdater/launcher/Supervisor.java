@@ -1,6 +1,7 @@
 package io.github.outcast292.jvmupdater.launcher;
 
 import io.github.outcast292.jvmupdater.HttpFeed;
+import io.github.outcast292.jvmupdater.Keys;
 import io.github.outcast292.jvmupdater.Manifest;
 import io.github.outcast292.jvmupdater.Signatures;
 import io.github.outcast292.jvmupdater.Updater;
@@ -12,6 +13,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.PublicKey;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -19,6 +21,7 @@ import java.util.Comparator;
 import java.util.Deque;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.FileHandler;
@@ -48,12 +51,32 @@ public final class Supervisor {
 
     private final Options options;
     private final Store store;
+    private final String version;
+    private final boolean underStub;
     private final AtomicReference<Process> child = new AtomicReference<>();
     private final Deque<Long> restarts = new ArrayDeque<>();
 
     public Supervisor(Options options) {
+        this(options, ownVersion(), System.getProperty(Updater.PROPERTY_BOOTSTRAP) != null);
+    }
+
+    /**
+     * @param version   this launcher's version
+     * @param underStub started by the installed {@link Stub}: records itself as proven once a release
+     *                  is kept, and exits with {@link Updater#HANDOFF_EXIT_CODE} to let the stub start
+     *                  a newer launcher
+     */
+    Supervisor(Options options, String version, boolean underStub) {
         this.options = options;
         this.store = new Store(options.root());
+        this.version = version;
+        this.underStub = underStub;
+    }
+
+    /** Version of this launcher's jar, or 0.0.0 when it runs from classes (tests). */
+    static String ownVersion() {
+        String version = Supervisor.class.getPackage().getImplementationVersion();
+        return version != null && Versions.isValid(version) ? version : "0.0.0";
     }
 
     public static void main(String[] args) {
@@ -97,10 +120,47 @@ public final class Supervisor {
             if (outcome.code() != Updater.RESTART_EXIT_CODE) {
                 return outcome.code();
             }
+            if (underStub && pendingCarriesNewerLauncher()) {
+                LOG.info("The next release carries a newer launcher; handing back to the installed launcher");
+                return Updater.HANDOFF_EXIT_CODE;
+            }
             if (tooManyRestarts()) {
                 LOG.severe("The app asked to restart more than " + MAX_RESTARTS_PER_MINUTE + " times in a minute; stopping");
                 return 1;
             }
+        }
+    }
+
+    boolean pendingCarriesNewerLauncher() {
+        try {
+            String pending = store.read().pending();
+            if (pending == null) {
+                return false;
+            }
+            Set<String> bad = store.badLaunchers();
+            Optional<Manifest> manifest = Release.peek(store.versionDir(pending));
+            return manifest.flatMap(Manifest::launcherVersion)
+                    .filter(launcher -> Versions.isNewer(launcher, version))
+                    .filter(launcher -> !bad.contains(launcher))
+                    .isPresent();
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /** Keys for installed releases: the installer's, changed by the key lists accepted since. */
+    private List<PublicKey> installedKeys() {
+        return Keys.load(options.trustedKeys(), store.root().resolve(Keys.DIR)).trusted();
+    }
+
+    private void proven() {
+        if (!underStub) {
+            return;
+        }
+        try {
+            store.recordLauncher(version);
+        } catch (IOException e) {
+            LOG.log(Level.WARNING, "Could not record launcher " + version + " as working", e);
         }
     }
 
@@ -142,7 +202,9 @@ public final class Supervisor {
 
         for (Choice choice : choices) {
             try {
-                Release release = Release.verify(choice.dir(), options.trustedKeys(), options.runtime());
+                // The baseline came with the installer: only the installer's keys, never revoked.
+                Release release = Release.verify(choice.dir(),
+                        choice.baseline() ? options.trustedKeys() : installedKeys(), options.runtime());
                 if (!release.version().equals(choice.version())) {
                     throw new IOException(choice.dir() + " holds " + release.version() + ", not " + choice.version());
                 }
@@ -180,6 +242,7 @@ public final class Supervisor {
                 if (!trusted) {
                     keep(release.version());
                 }
+                proven();
                 return Outcome.exited(process.waitFor());
             }
             int code = process.exitValue();
@@ -187,6 +250,7 @@ public final class Supervisor {
                 if (!trusted) {
                     keep(release.version());
                 }
+                proven();
                 return Outcome.exited(code);
             }
             if (trusted) {
@@ -303,11 +367,13 @@ public final class Supervisor {
         return restarts.size() > MAX_RESTARTS_PER_MINUTE;
     }
 
-    private void stopChild() {
+    void stopChild() {
         Process process = child.get();
         if (process == null || !process.isAlive()) {
             return;
         }
+        // On Windows destroy() kills without running the child's own hooks: stop what it started too.
+        process.descendants().forEach(ProcessHandle::destroy);
         process.destroy();
         try {
             if (!process.waitFor(10, TimeUnit.SECONDS)) {
@@ -318,15 +384,18 @@ public final class Supervisor {
         }
     }
 
-    private static void logToFile(Path dir) {
+    /** Sends the launcher's log to {@code dir}; returns the handler, or null when the folder can't be written. */
+    static FileHandler logToFile(Path dir) {
         System.setProperty("java.util.logging.SimpleFormatter.format", "%1$tF %1$tT %4$s %5$s%6$s%n");
         try {
             Files.createDirectories(dir);
             FileHandler handler = new FileHandler(dir.resolve("launcher.%g.log").toString(), 1 << 20, 2, true);
             handler.setFormatter(new SimpleFormatter());
             LOG.addHandler(handler);
+            return handler;
         } catch (IOException e) {
             LOG.warning("Cannot write logs to " + dir + ": " + e.getMessage());
+            return null;
         }
     }
 }

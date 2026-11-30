@@ -45,6 +45,15 @@ public final class Updater {
     /** Exit code that tells the launcher to start again, on the pending release if there is one. */
     public static final int RESTART_EXIT_CODE = 75;
 
+    /**
+     * Exit code of a launcher that was handed over to, asking the installed launcher to choose again:
+     * the release to start next carries a newer launcher.
+     */
+    public static final int HANDOFF_EXIT_CODE = 76;
+
+    /** Set on a launcher started by the installed one: the installed launcher's version. */
+    public static final String PROPERTY_BOOTSTRAP = "jvmupdater.bootstrap";
+
     public static final String PROPERTY_ROOT = "jvmupdater.root";
     public static final String PROPERTY_VERSION = "jvmupdater.version";
     public static final String PROPERTY_KEYS = "jvmupdater.keys";
@@ -165,7 +174,10 @@ public final class Updater {
 
         byte[] manifestBytes = feed.manifest(version);
         byte[] signature = feed.signature(version);
-        if (!Signatures.verify(manifestBytes, signature, trustedKeys)) {
+        // The release may be signed by a key that only its key lists introduce: read them first.
+        List<byte[][]> newLists = new ArrayList<>();
+        Keys keys = newKeyLists(feed, version, manifestBytes, keys(), newLists);
+        if (!Signatures.verify(manifestBytes, signature, keys.trusted())) {
             throw new UpdateException("Release " + version + " is not signed by a trusted key");
         }
         Manifest manifest;
@@ -191,7 +203,61 @@ public final class Updater {
         }
 
         stage(feed, manifest, manifestBytes, signature, state, progress);
+        int sequence = keys.sequence() - newLists.size();
+        for (byte[][] list : newLists) {
+            Keys.save(store.root().resolve(Keys.DIR), ++sequence, list[0], list[1]);
+        }
         return new Result(Status.STAGED, version, "Downloaded " + version);
+    }
+
+    /** The keys this machine trusts: the installer's, changed by the key lists it accepted. */
+    public Keys keys() {
+        return Keys.load(trustedKeys, store.root().resolve(Keys.DIR));
+    }
+
+    /**
+     * Applies the key lists the offered release carries ({@code keys/<n>.keys}) that come after the
+     * ones already accepted, adding each one to {@code accepted}. The manifest is not checked yet: a
+     * list counts only through its own signature.
+     */
+    private static Keys newKeyLists(Feed feed, String version, byte[] manifestBytes, Keys keys,
+                                    List<byte[][]> accepted) throws IOException {
+        Manifest unchecked;
+        try {
+            unchecked = Manifest.parse(manifestBytes);
+        } catch (IllegalArgumentException e) {
+            return keys;
+        }
+        Map<String, Manifest.Entry> files = new HashMap<>();
+        for (Manifest.Entry entry : unchecked.files()) {
+            files.put(entry.path(), entry);
+        }
+        while (true) {
+            int next = keys.sequence() + 1;
+            Manifest.Entry list = files.get(Keys.DIR + "/" + Keys.listName(next));
+            Manifest.Entry sig = files.get(Keys.DIR + "/" + Keys.signatureName(next));
+            if (list == null || sig == null) {
+                return keys;
+            }
+            byte[] listBytes = readSmall(feed, version, list);
+            byte[] sigBytes = readSmall(feed, version, sig);
+            Optional<Keys> applied = keys.apply(listBytes, sigBytes);
+            if (applied.isEmpty()) {
+                return keys;
+            }
+            accepted.add(new byte[][]{listBytes, sigBytes});
+            keys = applied.get();
+        }
+    }
+
+    private static byte[] readSmall(Feed feed, String version, Manifest.Entry entry) throws IOException {
+        try (InputStream in = feed.open(version, entry)) {
+            byte[] bytes = in.readNBytes(Keys.MAX_LIST_BYTES + 1);
+            if (bytes.length > Keys.MAX_LIST_BYTES) {
+                throw new UpdateException(entry.path() + " is too large for a key list");
+            }
+            return bytes;
+        }
     }
 
     private void stage(Feed feed, Manifest manifest, byte[] manifestBytes, byte[] signature,
