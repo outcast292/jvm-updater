@@ -94,4 +94,14 @@ class ReleaseTest {
         Files.write(other.resolve("files/runtime/lib/modules"), new byte[]{9});
         assertThrows(UpdateException.class, () -> Release.verify(other, keys, null, null));
     }
+
+    @Test
+    void checksOneFileWithoutTheRest() throws IOException {
+        assertEquals(release.resolve("files/lib/a.jar"), Release.verifyFile(release, keys, "lib/a.jar"));
+
+        Files.write(release.resolve("files/lib/b.jar"), new byte[]{9});
+        assertEquals(release.resolve("files/lib/a.jar"), Release.verifyFile(release, keys, "lib/a.jar"), "b.jar is not looked at");
+        assertThrows(UpdateException.class, () -> Release.verifyFile(release, keys, "lib/b.jar"));
+        assertThrows(UpdateException.class, () -> Release.verifyFile(release, keys, "lib/none.jar"));
+    }
 }
