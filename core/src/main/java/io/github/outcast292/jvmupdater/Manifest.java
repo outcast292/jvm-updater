@@ -41,6 +41,9 @@ import java.util.regex.Pattern;
  * file=&lt;sha256&gt; &lt;size&gt; runtime/bin/java
  * file=&lt;sha256&gt; &lt;size&gt; lib/app.jar
  * </pre>
+ *
+ * <p>Format 2 also lets a release carry a newer launcher, which installed launchers hand over to:
+ * {@code launcher=launcher/jvm-updater-launcher.jar 0.3.0} (a file of the release and its version).
  */
 public final class Manifest {
 
@@ -49,7 +52,7 @@ public final class Manifest {
 
     private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
     private static final Pattern PATH_SEGMENT = Pattern.compile("[A-Za-z0-9._+-]+");
-    private static final Set<String> FORMAT_2_KEYS = Set.of("platform", "runtime-dir", "exec");
+    private static final Set<String> FORMAT_2_KEYS = Set.of("platform", "runtime-dir", "exec", "launcher");
     private static final Pattern JAVA_NAME = Pattern.compile("[\\p{L}_$][\\p{L}\\p{N}_$]*(\\.[\\p{L}_$][\\p{L}\\p{N}_$]*)*");
 
     /** A file of the release, relative to its {@code files/} directory, always with {@code /}. */
@@ -73,6 +76,8 @@ public final class Manifest {
     private final String runtime;
     private final String platform;
     private final String runtimeDir;
+    private final String launcherPath;
+    private final String launcherVersion;
     private final String mainModule;
     private final String mainClass;
     private final List<String> jvmArgs;
@@ -84,6 +89,8 @@ public final class Manifest {
         this.runtime = builder.runtime;
         this.platform = builder.platform;
         this.runtimeDir = builder.runtimeDir;
+        this.launcherPath = builder.launcherPath;
+        this.launcherVersion = builder.launcherVersion;
         this.mainModule = builder.mainModule;
         this.mainClass = builder.mainClass;
         this.jvmArgs = List.copyOf(builder.jvmArgs);
@@ -120,6 +127,12 @@ public final class Manifest {
             paths.add(entry.path());
         }
         checkRuntime(paths);
+        if (launcherPath != null) {
+            Versions.requireValid(launcherVersion);
+            if (!paths.contains(launcherPath) || !launcherPath.endsWith(".jar")) {
+                throw new IllegalArgumentException("launcher must be a jar of the release: " + launcherPath);
+            }
+        }
     }
 
     private void checkRuntime(Set<String> paths) {
@@ -218,6 +231,13 @@ public final class Manifest {
                 case "platform" -> builder.platform(value);
                 case "runtime-dir" -> builder.runtimeDir(value);
                 case "exec" -> builder.executable(value);
+                case "launcher" -> {
+                    String[] parts = value.split(" ", 2);
+                    if (parts.length != 2) {
+                        throw new IllegalArgumentException("Line " + lineNumber + ": launcher=<path> <version>");
+                    }
+                    builder.launcher(parts[0], parts[1]);
+                }
                 case "main-module" -> builder.mainModule(value);
                 case "main-class" -> builder.mainClass(value);
                 case "jvm-arg" -> builder.jvmArg(value);
@@ -242,8 +262,8 @@ public final class Manifest {
         }
         Manifest manifest = builder.build();
         if (manifest.format() != format) {
-            throw new IllegalArgumentException("A release " + (format == 2 ? "without" : "with")
-                    + " its own runtime must be written as format " + manifest.format());
+            throw new IllegalArgumentException("This release must be written as format " + manifest.format()
+                    + ", not " + format);
         }
         return manifest;
     }
@@ -264,6 +284,9 @@ public final class Manifest {
         } else {
             out.append("main-class=").append(mainClass).append('\n');
         }
+        if (launcherPath != null) {
+            out.append("launcher=").append(launcherPath).append(' ').append(launcherVersion).append('\n');
+        }
         for (String arg : jvmArgs) {
             out.append("jvm-arg=").append(arg).append('\n');
         }
@@ -281,9 +304,19 @@ public final class Manifest {
         return version;
     }
 
-    /** 2 when the release brings its own runtime, else 1, so older launchers still read it. */
+    /** 2 when the release brings its own runtime or a launcher, else 1, so older launchers still read it. */
     public int format() {
-        return runtimeDir == null ? 1 : 2;
+        return runtimeDir == null && launcherPath == null ? 1 : 2;
+    }
+
+    /** The launcher jar the release carries, relative to its files; empty when it carries none. */
+    public Optional<String> launcherPath() {
+        return Optional.ofNullable(launcherPath);
+    }
+
+    /** Version of the launcher the release carries. */
+    public Optional<String> launcherVersion() {
+        return Optional.ofNullable(launcherVersion);
     }
 
     /** Platform of the release's own runtime, such as {@code linux-x64}; empty when it has none. */
@@ -346,6 +379,8 @@ public final class Manifest {
         private String platform;
         private String runtimeDir;
         private final List<String> executables = new ArrayList<>();
+        private String launcherPath;
+        private String launcherVersion;
         private String mainModule;
         private String mainClass;
         private final List<String> jvmArgs = new ArrayList<>();
@@ -369,6 +404,13 @@ public final class Manifest {
         /** Folder of the release that holds its own Java runtime (a jlink image). */
         public Builder runtimeDir(String runtimeDir) {
             this.runtimeDir = runtimeDir;
+            return this;
+        }
+
+        /** A launcher jar the release carries (one of its files) and that launcher's version. */
+        public Builder launcher(String path, String version) {
+            this.launcherPath = path;
+            this.launcherVersion = version;
             return this;
         }
 

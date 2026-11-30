@@ -76,7 +76,7 @@ class PublisherTest {
 
     @Test
     void publishesARuntimeWithTheRelease() throws IOException {
-        Path release = Publisher.publish(files(), runtime(),
+        Path release = Publisher.publish(files(), new Publisher.Extras(runtime(), null, null, null),
                 Manifest.builder("1.0.0").mainModule("app/app.Main").platform("linux-x64"), keys.getPrivate(), dir.resolve("feed"));
 
         Manifest manifest = Release.verify(release, List.of(keys.getPublic()), null, null).manifest();
@@ -97,7 +97,7 @@ class PublisherTest {
         } catch (IOException | UnsupportedOperationException e) {
             Assumptions.abort("no symbolic links here: " + e);
         }
-        Path release = Publisher.publish(files(), runtime,
+        Path release = Publisher.publish(files(), new Publisher.Extras(runtime, null, null, null),
                 Manifest.builder("1.0.0").mainClass("app.Main").platform("linux-x64"), keys.getPrivate(), dir.resolve("feed"));
 
         Path copied = release.resolve("files/runtime/legal/LICENSE");
@@ -109,16 +109,42 @@ class PublisherTest {
     void theRuntimeNeedsAPlatformAndItsOwnFolder() throws IOException {
         Path files = files();
         Path runtime = runtime();
-        assertThrows(IllegalArgumentException.class, () -> Publisher.publish(files, runtime,
+        assertThrows(IllegalArgumentException.class, () -> Publisher.publish(files, new Publisher.Extras(runtime, null, null, null),
                 Manifest.builder("1.0.0").mainClass("app.Main"), keys.getPrivate(), dir.resolve("feed")));
 
         Files.createDirectories(files.resolve("runtime"));
         Files.write(files.resolve("runtime/x"), new byte[]{1});
-        assertThrows(IOException.class, () -> Publisher.publish(files, runtime,
+        assertThrows(IOException.class, () -> Publisher.publish(files, new Publisher.Extras(runtime, null, null, null),
                 Manifest.builder("1.0.0").mainClass("app.Main").platform("linux-x64"), keys.getPrivate(), dir.resolve("feed")));
     }
 
     private static boolean posix() {
         return FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
+    }
+
+    @Test
+    void carriesALauncherAndKeyLists() throws IOException {
+        Path jar = dir.resolve("launcher.jar");
+        java.util.jar.Manifest jarManifest = new java.util.jar.Manifest();
+        jarManifest.getMainAttributes().put(java.util.jar.Attributes.Name.MANIFEST_VERSION, "1.0");
+        jarManifest.getMainAttributes().put(java.util.jar.Attributes.Name.IMPLEMENTATION_VERSION, "0.3.0");
+        try (var out = new java.util.jar.JarOutputStream(Files.newOutputStream(jar), jarManifest)) {
+            out.putNextEntry(new java.util.zip.ZipEntry("x.txt"));
+        }
+        Path lists = Files.createDirectories(dir.resolve("lists"));
+        Files.write(lists.resolve("1.keys"), new byte[]{1});
+        Files.write(lists.resolve("1.keys.sig"), new byte[]{2});
+
+        Path release = Publisher.publish(files(), new Publisher.Extras(null, jar, null, lists),
+                Manifest.builder("1.0.0").mainClass("app.Main"), keys.getPrivate(), dir.resolve("feed"));
+
+        Manifest manifest = Release.verify(release, List.of(keys.getPublic()), null).manifest();
+        assertEquals("0.3.0", manifest.launcherVersion().orElseThrow());
+        assertEquals(List.of("lib/app.jar", "lib/dep.jar", "launcher/jvm-updater-launcher.jar", "keys/1.keys", "keys/1.keys.sig"),
+                manifest.files().stream().map(Manifest.Entry::path).toList());
+
+        Files.write(lists.resolve("notes.txt"), new byte[]{3});
+        assertThrows(IOException.class, () -> Publisher.publish(files(), new Publisher.Extras(null, null, null, lists),
+                Manifest.builder("2.0.0").mainClass("app.Main"), keys.getPrivate(), dir.resolve("feed2")));
     }
 }

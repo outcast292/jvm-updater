@@ -143,6 +143,33 @@ public record Release(Path dir, Manifest manifest) {
         return new Release(dir, manifest);
     }
 
+    /**
+     * Checks the signature of {@code dir}'s manifest and the one file at {@code path}, without
+     * hashing the rest of the release. For a launcher choosing which launcher jar to start.
+     *
+     * @return the checked file
+     */
+    public static Path verifyFile(Path dir, Collection<PublicKey> trustedKeys, String path) throws IOException {
+        byte[] manifestBytes = Files.readAllBytes(dir.resolve(Layout.MANIFEST));
+        if (!Signatures.verify(manifestBytes, Files.readAllBytes(dir.resolve(Layout.SIGNATURE)), trustedKeys)) {
+            throw new UpdateException(dir + " is not signed by a trusted key");
+        }
+        Manifest manifest;
+        try {
+            manifest = Manifest.parse(manifestBytes);
+        } catch (IllegalArgumentException e) {
+            throw new UpdateException("Invalid manifest in " + dir + ": " + e.getMessage(), e);
+        }
+        Manifest.Entry entry = manifest.files().stream().filter(e -> e.path().equals(path)).findFirst()
+                .orElseThrow(() -> new UpdateException(path + " is not a file of " + dir));
+        Path file = dir.resolve(Layout.FILES).resolve(entry.path());
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) != entry.size()
+                || !Hashing.sha256(file).equals(entry.sha256())) {
+            throw new UpdateException("Changed or missing file in " + dir + ": " + path);
+        }
+        return file;
+    }
+
     /** The manifest of {@code dir} without any check, or empty when it can't be read. */
     public static Optional<Manifest> peek(Path dir) {
         try {
