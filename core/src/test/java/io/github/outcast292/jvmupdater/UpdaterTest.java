@@ -230,4 +230,75 @@ class UpdaterTest {
             return delegate.open(version, file);
         }
     }
+
+    private static final Map<String, byte[]> RUNTIME = Map.of("bin/java", bytes("java"), "lib/modules", bytes("modules"));
+
+    private Updater runtimeUpdater(boolean launcherRunsOwnRuntime) {
+        return Updater.builder(root)
+                .trust(releases.keys().getPublic())
+                .runtime("linux-x64-25")
+                .runningVersion("1.0.0")
+                .launcherRunsOwnRuntime(launcherRunsOwnRuntime)
+                .build();
+    }
+
+    private void publishWithRuntime(String version, String app, String platform) {
+        releases.publishWithRuntime(version, Map.of("lib/app.jar", bytes(app)), RUNTIME, java.util.Set.of("bin/java"),
+                platform, builder -> { });
+        releases.setLatest(version);
+    }
+
+    @Test
+    void aReleaseWithItsOwnRuntimeNeedsALauncherThatCanStartIt() throws IOException {
+        publishWithRuntime("1.1.0", "app 1.1", Platform.current());
+
+        Updater.Result old = runtimeUpdater(false).checkAndStage(new DirectoryFeed(releases.feed()));
+        assertEquals(Updater.Status.INCOMPATIBLE, old.status());
+        assertFalse(Files.exists(new Store(root).versionDir("1.1.0")));
+
+        assertEquals(Updater.Status.STAGED, runtimeUpdater(true).checkAndStage(new DirectoryFeed(releases.feed())).status());
+    }
+
+    @Test
+    void aRuntimeForAnotherPlatformIsNotDownloaded() throws IOException {
+        publishWithRuntime("1.1.0", "app 1.1", "solaris-sparc");
+        assertEquals(Updater.Status.INCOMPATIBLE, runtimeUpdater(true).checkAndStage(new DirectoryFeed(releases.feed())).status());
+    }
+
+    @Test
+    void anUnchangedRuntimeIsLinkedNotDownloadedAgain() throws IOException {
+        publishWithRuntime("1.1.0", "app 1.1", Platform.current());
+        runtimeUpdater(true).checkAndStage(new DirectoryFeed(releases.feed()));
+        publishWithRuntime("1.2.0", "app 1.2", Platform.current());
+
+        List<String> downloaded = new ArrayList<>();
+        Feed feed = new CountingFeed(new DirectoryFeed(releases.feed()), downloaded);
+        assertEquals(Updater.Status.STAGED, runtimeUpdater(true).checkAndStage(feed).status());
+
+        assertEquals(List.of("lib/app.jar"), downloaded);
+        Store store = new Store(root);
+        Path java11 = store.versionDir("1.1.0").resolve("files/runtime/bin/java");
+        Path java12 = store.versionDir("1.2.0").resolve("files/runtime/bin/java");
+        assertTrue(Files.isSameFile(java11, java12), "one copy on disk for both releases");
+        Release staged = Release.verify(store.versionDir("1.2.0"), List.of(releases.keys().getPublic()), null);
+        if (Files.getFileStore(root).supportsFileAttributeView("posix")) {
+            assertTrue(Files.isExecutable(java12));
+        }
+        assertEquals(java12, staged.javaExecutable().orElseThrow());
+    }
+
+    @Test
+    void filesOfTheBaselineAreCopiedNeverShared() throws IOException {
+        Path baseline = releases.publishWithRuntime("1.0.0", Map.of("lib/app.jar", bytes("app 1.0")), RUNTIME,
+                java.util.Set.of("bin/java"), Platform.current(), builder -> { });
+        publishWithRuntime("1.1.0", "app 1.1", Platform.current());
+        Updater updater = Updater.builder(root).trust(releases.keys().getPublic()).runningVersion("1.0.0")
+                .baseline(baseline).launcherRunsOwnRuntime(true).build();
+
+        assertEquals(Updater.Status.STAGED, updater.checkAndStage(new DirectoryFeed(releases.feed())).status());
+
+        Path installed = new Store(root).versionDir("1.1.0").resolve("files/runtime/bin/java");
+        assertFalse(Files.isSameFile(installed, baseline.resolve("files/runtime/bin/java")),
+                "damage to an installed release must not reach the baseline");
+    }
 }

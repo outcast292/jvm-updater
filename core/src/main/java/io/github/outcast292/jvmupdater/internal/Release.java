@@ -2,6 +2,7 @@ package io.github.outcast292.jvmupdater.internal;
 
 import io.github.outcast292.jvmupdater.Layout;
 import io.github.outcast292.jvmupdater.Manifest;
+import io.github.outcast292.jvmupdater.Platform;
 import io.github.outcast292.jvmupdater.Signatures;
 import io.github.outcast292.jvmupdater.UpdateException;
 
@@ -10,6 +11,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.PublicKey;
 import java.util.Collection;
 import java.util.HashSet;
@@ -29,6 +33,47 @@ public record Release(Path dir, Manifest manifest) {
         return dir.resolve(Layout.FILES);
     }
 
+    /**
+     * The {@code java} program of the release's own runtime ({@code javaw.exe} on Windows when
+     * there is one, so no console opens), or empty when the release runs on the launcher's runtime.
+     */
+    public Optional<Path> javaExecutable() {
+        return manifest.runtimeDir().map(runtime -> {
+            Path bin = filesDir().resolve(runtime).resolve("bin");
+            for (String name : new String[]{"javaw.exe", "java.exe", "java"}) {
+                if (Files.isRegularFile(bin.resolve(name))) {
+                    return bin.resolve(name);
+                }
+            }
+            return bin.resolve("java");
+        });
+    }
+
+    /**
+     * Makes the manifest's {@code exec} files executable, on file systems with POSIX permissions.
+     * A download or a copy writes plain files; the runtime's programs need the bit to start.
+     */
+    public void makeExecutable() throws IOException {
+        makeExecutable(filesDir(), manifest);
+    }
+
+    public static void makeExecutable(Path files, Manifest manifest) throws IOException {
+        for (String path : manifest.executables()) {
+            Path file = files.resolve(path);
+            PosixFileAttributeView view = Files.getFileAttributeView(file, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+            if (view == null) {
+                return;
+            }
+            Set<PosixFilePermission> permissions = view.readAttributes().permissions();
+            if (!permissions.containsAll(EXECUTABLE)) {
+                permissions.addAll(EXECUTABLE);
+                view.setPermissions(permissions);
+            }
+        }
+    }
+
+    private static final Set<PosixFilePermission> EXECUTABLE = PosixFilePermissions.fromString("r-xr-xr-x");
+
     public List<Path> jars() {
         return manifest.files().stream()
                 .filter(Manifest.Entry::isJar)
@@ -37,11 +82,20 @@ public record Release(Path dir, Manifest manifest) {
     }
 
     /**
-     * Checks that {@code dir} holds exactly the release its signed manifest describes.
+     * Checks that {@code dir} holds exactly the release its signed manifest describes, and that a
+     * release bringing its own runtime was built for this machine's platform.
      *
      * @param runtime the launcher's runtime, or null to accept any
      */
     public static Release verify(Path dir, Collection<PublicKey> trustedKeys, String runtime) throws IOException {
+        return verify(dir, trustedKeys, runtime, Platform.current());
+    }
+
+    /**
+     * @param platform the platform a release with its own runtime must be built for, or null to
+     *                 accept any (checking a release built for another machine)
+     */
+    public static Release verify(Path dir, Collection<PublicKey> trustedKeys, String runtime, String platform) throws IOException {
         byte[] manifestBytes = Files.readAllBytes(dir.resolve(Layout.MANIFEST));
         byte[] signature = Files.readAllBytes(dir.resolve(Layout.SIGNATURE));
         if (!Signatures.verify(manifestBytes, signature, trustedKeys)) {
@@ -56,6 +110,10 @@ public record Release(Path dir, Manifest manifest) {
         if (!manifest.runsOn(runtime)) {
             throw new UpdateException(dir + " was built for runtime " + manifest.runtime().orElseThrow()
                     + ", this one is " + runtime);
+        }
+        if (platform != null && manifest.platform().isPresent() && !manifest.platform().get().equals(platform)) {
+            throw new UpdateException(dir + " brings a runtime for " + manifest.platform().get()
+                    + ", this machine is " + platform);
         }
 
         Path files = dir.resolve(Layout.FILES);
