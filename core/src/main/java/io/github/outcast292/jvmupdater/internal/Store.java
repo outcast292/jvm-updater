@@ -32,7 +32,8 @@ import java.util.stream.Collectors;
  * The releases installed on this machine and which one to run.
  *
  * <pre>
- * root/state                 current, previous, pending and bad versions
+ * root/state                 current, previous, pending and bad versions, and the launchers
+ *                            (the newest that worked, the ones that failed)
  * root/versions/1.4.0/       a complete release (manifest, manifest.sig, files/)
  * root/versions/1.5.0.part/  a release being downloaded
  * </pre>
@@ -116,18 +117,61 @@ public final class Store {
     }
 
     public State read() throws IOException {
+        Properties properties = load();
+        return new State(version(properties, "current"), version(properties, "previous"),
+                version(properties, "pending"), versions(properties, "bad"));
+    }
+
+    /** Newest launcher version that started a release which was kept, or null. */
+    public String provenLauncher() throws IOException {
+        return version(load(), "launcher");
+    }
+
+    /** Launcher versions that failed before starting a release that was kept; never handed over to again. */
+    public Set<String> badLaunchers() throws IOException {
+        return versions(load(), "bad-launchers");
+    }
+
+    public void recordLauncher(String version) throws IOException {
+        Versions.requireValid(version);
+        locked(() -> {
+            Properties properties = load();
+            String proven = version(properties, "launcher");
+            if (proven == null || Versions.isNewer(version, proven)) {
+                properties.setProperty("launcher", version);
+                store(properties);
+            }
+            return null;
+        });
+    }
+
+    public void markLauncherBad(String version) throws IOException {
+        Versions.requireValid(version);
+        locked(() -> {
+            Properties properties = load();
+            Set<String> bad = new TreeSet<>(versions(properties, "bad-launchers"));
+            bad.add(version);
+            properties.setProperty("bad-launchers", String.join(",", bad));
+            store(properties);
+            return null;
+        });
+    }
+
+    private Properties load() throws IOException {
         Properties properties = new Properties();
         try (InputStream in = Files.newInputStream(root.resolve("state"))) {
             properties.load(in);
         } catch (NoSuchFileException e) {
-            return State.EMPTY;
+            // Nothing installed yet.
         }
-        Set<String> bad = Arrays.stream(properties.getProperty("bad", "").split(","))
+        return properties;
+    }
+
+    private static Set<String> versions(Properties properties, String key) {
+        return Arrays.stream(properties.getProperty(key, "").split(","))
                 .map(String::strip)
                 .filter(Versions::isValid)
                 .collect(Collectors.toSet());
-        return new State(version(properties, "current"), version(properties, "previous"),
-                version(properties, "pending"), bad);
     }
 
     public State update(UnaryOperator<State> change) throws IOException {
@@ -205,14 +249,20 @@ public final class Store {
         });
     }
 
+    // Keys this version doesn't know are kept: a newer launcher may have written them.
     private void write(State state) throws IOException {
-        Properties properties = new Properties();
+        Properties properties = load();
         put(properties, "current", state.current());
         put(properties, "previous", state.previous());
         put(properties, "pending", state.pending());
+        properties.remove("bad");
         if (!state.bad().isEmpty()) {
             properties.setProperty("bad", String.join(",", new TreeSet<>(state.bad())));
         }
+        store(properties);
+    }
+
+    private void store(Properties properties) throws IOException {
         Path temp = Files.createTempFile(root, "state", ".tmp");
         try (OutputStream out = Files.newOutputStream(temp)) {
             properties.store(out, null);
@@ -223,6 +273,8 @@ public final class Store {
     private static void put(Properties properties, String key, String value) {
         if (value != null) {
             properties.setProperty(key, value);
+        } else {
+            properties.remove(key);
         }
     }
 
