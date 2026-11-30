@@ -74,9 +74,18 @@ public record Release(Path dir, Manifest manifest) {
 
     private static final Set<PosixFilePermission> EXECUTABLE = PosixFilePermissions.fromString("r-xr-xr-x");
 
+    /**
+     * The app's jars, for its module or class path. The runtime's own jars ({@code lib/jrt-fs.jar})
+     * and the launcher a release carries are not part of the app: on the module path they would
+     * clash with the app's modules.
+     */
     public List<Path> jars() {
+        Optional<String> runtimePrefix = manifest.runtimeDir().map(runtime -> runtime + "/");
+        Optional<String> launcher = manifest.launcherPath();
         return manifest.files().stream()
                 .filter(Manifest.Entry::isJar)
+                .filter(entry -> runtimePrefix.filter(entry.path()::startsWith).isEmpty())
+                .filter(entry -> launcher.filter(entry.path()::equals).isEmpty())
                 .map(entry -> filesDir().resolve(entry.path()))
                 .toList();
     }

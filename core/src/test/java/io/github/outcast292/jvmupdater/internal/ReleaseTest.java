@@ -86,6 +86,19 @@ class ReleaseTest {
     }
 
     @Test
+    void theRuntimeAndLauncherJarsAreNotTheApps() throws IOException {
+        Path launcher = Files.write(dir.resolve("launcher.jar"), new byte[]{4});
+        Path runtime = Files.createDirectories(dir.resolve("runtime-image/lib"));
+        Files.write(Files.createDirectories(dir.resolve("runtime-image/bin")).resolve("java"), new byte[]{5});
+        Files.write(runtime.resolve("jrt-fs.jar"), new byte[]{6});
+        Path withBoth = releases.publish("3.0.0", Map.of("lib/a.jar", new byte[]{1}),
+                new io.github.outcast292.jvmupdater.Publisher.Extras(dir.resolve("runtime-image"), launcher, "0.9.0", null),
+                releases.keys().getPrivate(), b -> b.platform(io.github.outcast292.jvmupdater.Platform.current()));
+
+        assertEquals(List.of(withBoth.resolve("files/lib/a.jar")), Release.verify(withBoth, keys, null).jars());
+    }
+
+    @Test
     void refusesARuntimeForAnotherPlatformOrATamperedOne() throws IOException {
         Path other = withRuntime("solaris-sparc");
         assertThrows(UpdateException.class, () -> Release.verify(other, keys, null));
