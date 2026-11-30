@@ -53,4 +53,9 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           cp "launcher/build/libs/launcher-${version}-all.jar" "jvm-updater-${version}.jar"
-          gh release create "$GITHUB_REF_NAME" "jvm-updater-${version}.jar" --generate-notes
+          # The release may already exist, written by hand: then only attach the jar.
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "jvm-updater-${version}.jar" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "jvm-updater-${version}.jar" --generate-notes
+          fi
