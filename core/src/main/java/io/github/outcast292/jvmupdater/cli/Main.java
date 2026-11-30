@@ -1,5 +1,6 @@
 package io.github.outcast292.jvmupdater.cli;
 
+import io.github.outcast292.jvmupdater.Keys;
 import io.github.outcast292.jvmupdater.Manifest;
 import io.github.outcast292.jvmupdater.Platform;
 import io.github.outcast292.jvmupdater.Publisher;
@@ -32,11 +33,18 @@ public final class Main {
               jvm-updater publish --files <dir> --version <version> --feed <dir> --key <file|env:VAR>
                                   (--main-module <module/main.Class> | --main-class <main.Class>)
                                   [--runtime <id> | --runtime-dir <jlink image> [--platform <os-arch>]]
-                                  [--jvm-arg <arg>]... [--no-latest]
+                                  [--launcher <jvm-updater-launcher-all.jar> [--launcher-version <version>]]
+                                  [--keys <key list folder>] [--jvm-arg <arg>]... [--no-latest]
                   Signs the files as a release in the feed folder and points 'latest' at it.
                   --runtime-dir ships a Java runtime with the release; the app then runs on it.
                   --platform defaults to this machine's (such as linux-x64).
+                  --launcher ships a newer launcher that installed launchers hand over to.
+                  --keys ships the folder of signed key lists (see 'keys').
                   Upload the feed folder afterwards (aws s3 sync, rclone, ...).
+
+              jvm-updater keys <folder> --sequence <n> [--trust <key>]... [--revoke <key>]... --key <file|env:VAR>
+                  Writes key list n, signed by a key machines trust after list n-1: keys to trust
+                  from now on, keys never to trust again. Ship the folder with every release.
 
               jvm-updater verify <release-dir> --public-key <file|base64> [--runtime <id>] [--platform <os-arch>]
                   Checks the signature and every file of a release directory.
@@ -67,6 +75,7 @@ public final class Main {
                 case "keygen" -> keygen(options);
                 case "publish" -> publish(options);
                 case "verify" -> verify(options);
+                case "keys" -> keys(options);
                 default -> throw new UsageException("Unknown command: " + args[0]);
             };
         } catch (UsageException e) {
@@ -126,8 +135,15 @@ public final class Main {
 
         Path feed = Path.of(options.required("--feed"));
         Files.createDirectories(feed);
-        Path release = Publisher.publish(Path.of(options.required("--files")),
-                runtimeDir == null ? null : Path.of(runtimeDir), manifest,
+        String launcher = options.optional("--launcher");
+        if (launcher == null && options.optional("--launcher-version") != null) {
+            throw new UsageException("--launcher-version goes with --launcher");
+        }
+        String keyLists = options.optional("--keys");
+        Publisher.Extras extras = new Publisher.Extras(runtimeDir == null ? null : Path.of(runtimeDir),
+                launcher == null ? null : Path.of(launcher), options.optional("--launcher-version"),
+                keyLists == null ? null : Path.of(keyLists));
+        Path release = Publisher.publish(Path.of(options.required("--files")), extras, manifest,
                 Signatures.readPrivateKey(readKey(options.required("--key"))), feed);
         String version = release.getFileName().toString();
         if (!options.flag("--no-latest")) {
@@ -135,6 +151,42 @@ public final class Main {
         }
         out.println("Published " + version + " in " + release);
         return 0;
+    }
+
+    private int keys(Options options) throws IOException {
+        Path dir = Path.of(options.single());
+        int sequence;
+        try {
+            sequence = Integer.parseInt(options.required("--sequence"));
+        } catch (NumberFormatException e) {
+            throw new UsageException("--sequence must be a number");
+        }
+        if (sequence < 1) {
+            throw new UsageException("--sequence starts at 1");
+        }
+        List<String> trust = options.all("--trust");
+        List<String> revoke = options.all("--revoke");
+        if (trust.isEmpty() && revoke.isEmpty()) {
+            throw new UsageException("Give at least one --trust or --revoke");
+        }
+        StringBuilder list = new StringBuilder("sequence=" + sequence + "\n");
+        for (String key : trust) {
+            list.append("trust=").append(Signatures.toBase64(readPublicKey(key))).append('\n');
+        }
+        for (String key : revoke) {
+            list.append("revoke=").append(Signatures.toBase64(readPublicKey(key))).append('\n');
+        }
+        byte[] bytes = list.toString().getBytes(StandardCharsets.UTF_8);
+        if (Files.exists(dir.resolve(Keys.listName(sequence)))) {
+            throw new IOException(dir.resolve(Keys.listName(sequence)) + " already exists; a list must never change");
+        }
+        Keys.save(dir, sequence, bytes, Signatures.sign(bytes, Signatures.readPrivateKey(readKey(options.required("--key")))));
+        out.println("Wrote key list " + sequence + " in " + dir + "; publish it with every release (--keys " + dir + ")");
+        return 0;
+    }
+
+    private static PublicKey readPublicKey(String keyText) throws IOException {
+        return Signatures.readPublicKey(Files.isRegularFile(Path.of(keyText)) ? Files.readString(Path.of(keyText)) : keyText);
     }
 
     private int verify(Options options) throws IOException {

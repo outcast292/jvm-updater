@@ -14,6 +14,7 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.security.PrivateKey;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.jar.JarFile;
 import java.util.stream.Stream;
 
 /**
@@ -33,37 +34,60 @@ public final class Publisher {
      * @return the release directory, which can also be shipped as an installer's baseline
      */
     public static Path publish(Path filesDir, Manifest.Builder manifest, PrivateKey key, Path feedDir) throws IOException {
-        return publish(filesDir, null, manifest, key, feedDir);
+        return publish(filesDir, Extras.NONE, manifest, key, feedDir);
     }
 
     /**
-     * Same, with a Java runtime for the release to run on: the jlink image {@code runtimeImage} is
-     * copied into the release's {@code runtime/} folder. Give the manifest the runtime's platform
-     * ({@link Manifest.Builder#platform}). Symbolic links in the image are replaced by the files they
-     * point to. Its programs are marked executable when this machine's file system says they are,
-     * so publish a Linux or macOS runtime from Linux or macOS.
+     * What a release can carry besides the app's files.
      *
-     * @param runtimeImage the runtime folder, or null for a release that runs on the installed runtime
+     * @param runtimeImage    a jlink image the app runs on, copied into {@code runtime/}. Give the
+     *                        manifest its platform ({@link Manifest.Builder#platform}). Symbolic
+     *                        links are replaced by the files they point to, and programs are marked
+     *                        executable when this machine's file system says they are: publish a
+     *                        Linux or macOS runtime from Linux or macOS.
+     * @param launcherJar     a launcher ({@code jvm-updater-launcher-<version>-all.jar}) that installed
+     *                        launchers hand over to, copied into {@code launcher/}
+     * @param launcherVersion its version; read from the jar's {@code Implementation-Version} when null
+     * @param keyLists        a folder of signed key lists ({@code <n>.keys}, {@code <n>.keys.sig}),
+     *                        copied into {@code keys/}
      */
-    public static Path publish(Path filesDir, Path runtimeImage, Manifest.Builder manifest, PrivateKey key,
+    public record Extras(Path runtimeImage, Path launcherJar, String launcherVersion, Path keyLists) {
+        public static final Extras NONE = new Extras(null, null, null, null);
+    }
+
+    public static Path publish(Path filesDir, Extras extras, Manifest.Builder manifest, PrivateKey key,
                                Path feedDir) throws IOException {
         List<Path> sources = listFiles(filesDir, false);
         for (Path source : sources) {
             String path = filesDir.relativize(source).toString().replace(File.separatorChar, '/');
             manifest.file(path, Hashing.sha256(source), Files.size(source));
         }
-        if (runtimeImage != null) {
-            if (Files.exists(filesDir.resolve(RUNTIME_DIR))) {
-                throw new IOException(filesDir.resolve(RUNTIME_DIR) + " is where the runtime goes; rename it");
-            }
+        if (extras.runtimeImage() != null) {
+            reserve(filesDir, RUNTIME_DIR);
             manifest.runtimeDir(RUNTIME_DIR);
-            for (Path source : listFiles(runtimeImage, true)) {
-                String path = RUNTIME_DIR + "/" + runtimeImage.relativize(source).toString().replace(File.separatorChar, '/');
-                manifest.file(path, Hashing.sha256(source), Files.size(source));
+            for (Path source : listFiles(extras.runtimeImage(), true)) {
+                String path = RUNTIME_DIR + "/" + extras.runtimeImage().relativize(source).toString().replace(File.separatorChar, '/');
+                add(manifest, sources, path, source);
                 if (isPosixExecutable(source)) {
                     manifest.executable(path);
                 }
-                sources.add(source);
+            }
+        }
+        if (extras.launcherJar() != null) {
+            reserve(filesDir, LAUNCHER_DIR);
+            String version = extras.launcherVersion() != null ? extras.launcherVersion() : jarVersion(extras.launcherJar());
+            String path = LAUNCHER_DIR + "/" + LAUNCHER_JAR;
+            add(manifest, sources, path, extras.launcherJar());
+            manifest.launcher(path, version);
+        }
+        if (extras.keyLists() != null) {
+            reserve(filesDir, Keys.DIR);
+            for (Path source : listFiles(extras.keyLists(), false)) {
+                String name = source.getFileName().toString();
+                if (!name.matches("[0-9]+\\.keys(\\.sig)?")) {
+                    throw new IOException("Not a key list: " + source);
+                }
+                add(manifest, sources, Keys.DIR + "/" + name, source);
             }
         }
         Manifest built = manifest.build();
@@ -98,6 +122,31 @@ public final class Publisher {
 
     /** Folder of a release that holds the runtime it brings. */
     public static final String RUNTIME_DIR = "runtime";
+    /** Folder and name of the launcher a release carries. */
+    public static final String LAUNCHER_DIR = "launcher";
+    public static final String LAUNCHER_JAR = "jvm-updater-launcher.jar";
+
+    private static void add(Manifest.Builder manifest, List<Path> sources, String path, Path source) throws IOException {
+        manifest.file(path, Hashing.sha256(source), Files.size(source));
+        sources.add(source);
+    }
+
+    private static void reserve(Path filesDir, String folder) throws IOException {
+        if (Files.exists(filesDir.resolve(folder))) {
+            throw new IOException(filesDir.resolve(folder) + " is where the release keeps its " + folder + "; rename it");
+        }
+    }
+
+    private static String jarVersion(Path jar) throws IOException {
+        try (JarFile file = new JarFile(jar.toFile())) {
+            String version = file.getManifest() == null ? null
+                    : file.getManifest().getMainAttributes().getValue("Implementation-Version");
+            if (version == null) {
+                throw new IOException(jar + " has no Implementation-Version; give the launcher version");
+            }
+            return version;
+        }
+    }
 
     private static boolean isPosixExecutable(Path file) throws IOException {
         PosixFileAttributeView view = Files.getFileAttributeView(file, PosixFileAttributeView.class);

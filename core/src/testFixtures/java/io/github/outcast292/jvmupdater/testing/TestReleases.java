@@ -9,6 +9,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyPair;
+import java.security.PrivateKey;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -84,7 +85,26 @@ public final class TestReleases {
             Manifest.Builder builder = Manifest.builder(version).mainClass("test.Main").platform(platform);
             customize.accept(builder);
             Files.createDirectories(feed);
-            return Publisher.publish(source, runtime, builder, keys.getPrivate(), feed);
+            return Publisher.publish(source, new Publisher.Extras(runtime, null, null, null), builder, keys.getPrivate(), feed);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** A release with a launcher, a runtime or key lists ({@link Publisher.Extras}), signed by {@code key}. */
+    public Path publish(String version, Map<String, byte[]> files, Publisher.Extras extras, PrivateKey key,
+                        Consumer<Manifest.Builder> customize) {
+        try {
+            Path source = Files.createDirectories(work.resolve(version));
+            for (Map.Entry<String, byte[]> file : files.entrySet()) {
+                Path target = source.resolve(file.getKey());
+                Files.createDirectories(target.getParent());
+                Files.write(target, file.getValue());
+            }
+            Manifest.Builder builder = Manifest.builder(version).mainClass("test.Main");
+            customize.accept(builder);
+            Files.createDirectories(feed);
+            return Publisher.publish(source, extras, builder, key, feed);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

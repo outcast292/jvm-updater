@@ -176,4 +176,21 @@ class ManifestTest {
         assertThrows(IllegalArgumentException.class,
                 () -> parse(base.replace("runtime-dir=runtime", "runtime-dir=../x") + file), "runtime outside the release");
     }
+
+    @Test
+    void aReleaseCanCarryALauncher() {
+        Manifest manifest = Manifest.builder("1.6.0").mainClass("a.Main")
+                .launcher("launcher/jvm-updater-launcher.jar", "0.3.0")
+                .file("launcher/jvm-updater-launcher.jar", SHA_A, 5)
+                .build();
+        Manifest parsed = Manifest.parse(manifest.toBytes());
+
+        assertEquals(2, parsed.format());
+        assertEquals("launcher/jvm-updater-launcher.jar", parsed.launcherPath().orElseThrow());
+        assertEquals("0.3.0", parsed.launcherVersion().orElseThrow());
+        assertThrows(IllegalArgumentException.class, () -> Manifest.builder("1.6.0").mainClass("a.Main")
+                .launcher("launcher/missing.jar", "0.3.0").build(), "not a file of the release");
+        assertThrows(IllegalArgumentException.class, () -> Manifest.builder("1.6.0").mainClass("a.Main")
+                .launcher("a.jar", "not a version").file("a.jar", SHA_A, 1).build());
+    }
 }

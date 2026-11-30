@@ -5,9 +5,16 @@ dependencies {
     testImplementation testFixtures(project(':core'))
 }
 
+// The stub starts first and hands over to newer launchers that releases carry; the version tells
+// launchers apart. JitPack's version is the tag (v0.3.0); launchers need a plain one.
+def launcherAttributes = [
+        'Main-Class'            : 'io.github.outcast292.jvmupdater.launcher.Stub',
+        'Implementation-Version': project.version.toString().replaceFirst('^v', ''),
+]
+
 jar {
     manifest {
-        attributes 'Main-Class': 'io.github.outcast292.jvmupdater.launcher.Supervisor'
+        attributes launcherAttributes
     }
 }
 
@@ -16,7 +23,7 @@ jar {
 def standaloneJar = tasks.register('standaloneJar', Jar) {
     archiveClassifier = 'all'
     manifest {
-        attributes 'Main-Class': 'io.github.outcast292.jvmupdater.launcher.Supervisor'
+        attributes launcherAttributes
     }
     from(sourceSets.main.output) { exclude 'module-info.class' }
     from({ project(':core').sourceSets.main.output }) { exclude 'module-info.class' }

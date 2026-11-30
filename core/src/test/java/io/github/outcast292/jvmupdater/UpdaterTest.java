@@ -301,4 +301,25 @@ class UpdaterTest {
         assertFalse(Files.isSameFile(installed, baseline.resolve("files/runtime/bin/java")),
                 "damage to an installed release must not reach the baseline");
     }
+
+    @Test
+    void aNewKeyIntroducedByAKeyListSignsTheRelease() throws IOException {
+        java.security.KeyPair next = Signatures.generateKeyPair();
+        Path lists = Files.createDirectories(dir.resolve("lists"));
+        byte[] list = bytes("sequence=1\ntrust=" + Signatures.toBase64(next.getPublic())
+                + "\nrevoke=" + Signatures.toBase64(releases.keys().getPublic()) + "\n");
+        Keys.save(lists, 1, list, Signatures.sign(list, releases.keys().getPrivate()));
+        releases.publish("1.1.0", Map.of("lib/app.jar", bytes("app 1.1")), new Publisher.Extras(null, null, null, lists),
+                next.getPrivate(), builder -> { });
+        releases.setLatest("1.1.0");
+        Updater updater = updater("1.0.0");
+
+        assertEquals(Updater.Status.STAGED, updater.checkAndStage(new DirectoryFeed(releases.feed())).status());
+
+        assertEquals(1, updater.keys().sequence());
+        assertEquals(List.of(next.getPublic()), updater.keys().trusted());
+        // The old key is revoked: a release it signs is now refused.
+        releases.publishLatest("1.2.0", Map.of("lib/app.jar", bytes("app 1.2")));
+        assertThrows(UpdateException.class, () -> updater.checkAndStage(new DirectoryFeed(releases.feed())));
+    }
 }
