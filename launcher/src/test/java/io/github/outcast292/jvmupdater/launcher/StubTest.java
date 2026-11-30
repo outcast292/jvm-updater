@@ -186,4 +186,16 @@ class StubTest {
         new Store(root).markLauncherBad("9.0.0");
         assertTrue(!new Supervisor(options, "1.0.0", true).pendingCarriesNewerLauncher());
     }
+
+    @Test
+    void aReleaseStagedBeforeTheStartIsStartedByTheLauncherItCarries() throws IOException {
+        stageWithLauncher("1.1.0", launcherJar("9.0.0", false), "9.0.0");
+        Options options = Options.parse(new String[]{"--root", root.toString(), "--baseline", baseline.toString(),
+                "--public-key", Signatures.toBase64(releases.keys().getPublic())});
+
+        assertEquals(Updater.HANDOFF_EXIT_CODE, new Supervisor(options, "1.0.0", true).run());
+        assertEquals(List.of(), ran(), "the old launcher does not start it");
+        assertEquals(0, new Supervisor(options, "1.0.0", false).run(), "without a stub there is no one to hand back to");
+        assertEquals(List.of("1.1.0"), ran());
+    }
 }
