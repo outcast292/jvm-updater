@@ -6,10 +6,10 @@ dependencies {
 }
 
 // The stub starts first and hands over to newer launchers that releases carry; the version tells
-// launchers apart.
+// launchers apart. JitPack's version is the tag (v0.3.0); launchers need a plain one.
 def launcherAttributes = [
         'Main-Class'            : 'io.github.outcast292.jvmupdater.launcher.Stub',
-        'Implementation-Version': project.version,
+        'Implementation-Version': project.version.toString().replaceFirst('^v', ''),
 ]
 
 jar {
