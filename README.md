@@ -8,6 +8,7 @@ right away, the previous one comes back by itself.
 - Releases are signed with Ed25519; nothing unsigned or modified ever runs.
 - Only changed files are downloaded.
 - A release can bring its own Java runtime: new JDK versions and modules update like the rest.
+- The launcher updates itself too, and release keys can be rotated or revoked without reinstalling.
 - Host releases anywhere: a public bucket (S3, B2, R2), GitHub Pages, any static web server, a
   folder. Or plug in your own source, for example a backend handing out private links.
 - Works with JavaFX, the module path or the class path. Java 21+, no dependencies.
@@ -144,6 +145,49 @@ if (updater.isPresent()) {
 release can't run here: it needs another installed runtime (`--runtime` differs), brings a runtime
 for another platform, or needs a newer launcher. Only a new installer can bring it.
 
+### Updating the launcher
+
+The program your installer starts is a small *stub* that never changes. It hands over to the
+newest launcher an installed release carries, so launcher fixes reach machines like app updates:
+
+```sh
+java -cp jvm-updater.jar io.github.outcast292.jvmupdater.cli.Main publish \
+  --files build/app --version 1.7.0 --main-class com.example.app.Main \
+  --launcher jvm-updater-0.3.0.jar \
+  --key env:RELEASE_KEY --feed build/feed
+```
+
+- The stub picks the newest launcher among the installed releases that is newer than itself, checks
+  its signature and hash, and starts it on the installer's runtime. A launcher therefore has to run
+  on Java 21.
+- A launcher that fails before it has kept a release (doesn't start, can't start the app) is marked
+  bad and never tried again; the stub runs its own built-in launcher instead, in the same start.
+- When the app restarts onto a release carrying a newer launcher, the running launcher exits with
+  76 and the stub hands over to the new one right away.
+- The hand-off is a contract every launcher keeps: the launcher's `Supervisor` is started with the
+  stub's arguments and `-Djvmupdater.bootstrap=<stub version>`, records `launcher=<version>` in
+  `state` once it has kept a release, and exits 76 to hand back.
+
+### Rotating and revoking keys
+
+Machines trust the keys their installer gave, changed by a chain of signed key lists. List `n`
+must be signed by a key trusted after lists 1 to `n-1`:
+
+```sh
+# add a new release key, signed with the current one
+java -cp jvm-updater.jar io.github.outcast292.jvmupdater.cli.Main keys keys/ --sequence 1 \
+  --trust new-release.pub --key env:OLD_RELEASE_KEY
+# later, revoke the old one, signed with the new one
+java -cp jvm-updater.jar io.github.outcast292.jvmupdater.cli.Main keys keys/ --sequence 2 \
+  --revoke old-release.pub --key env:NEW_RELEASE_KEY
+```
+
+Publish the folder with every release (`publish --keys keys/`). A machine applies the lists it
+hasn't seen before it checks the release's signature, so a release may already be signed by a key
+that only its lists introduce. Lists can't be replayed or skipped, and a revoked key can't sign the
+next one. The installer's baseline release is always checked against the installer's own keys, so
+it stays usable as the last resort.
+
 ### Private releases
 
 Implement `Feed` to fetch releases your own way, for example from a backend that checks who is
@@ -168,7 +212,7 @@ Ship the launcher as the main jar and the baseline release next to it:
 
 ```sh
 jpackage --name myapp --input dist --main-jar jvm-updater.jar \
-  --main-class io.github.outcast292.jvmupdater.launcher.Supervisor \
+  --main-class io.github.outcast292.jvmupdater.launcher.Stub \
   --runtime-image build/runtime \
   --java-options -Xmx32m \
   --arguments '--root ~/.myapp --baseline $APPDIR/bundle --public-key MCowBQYDK2VwAyEA... --runtime linux-x64'
@@ -206,8 +250,10 @@ the JDK's `jwebserver`.
 
 ## Limits
 
-- The launcher itself is not updated: it runs on the installer's runtime. Its job is small (check
-  signatures, start the app, roll back), so a new launcher should rarely be needed.
+- The stub never updates, by design: it is the part that can always start something. It only reads
+  the state, checks one signature and one hash, and starts a launcher. If it ever had to change, or
+  launchers had to move past Java 21, the way out is a new installer, which the app itself can
+  download and run (a signed MSI upgrade on Windows, a `.deb` through a polkit rule on Linux).
 - A release that starts fine and misbehaves later is not rolled back automatically: publish a
   fixed, higher version.
 - Files are compared whole: a changed jar is downloaded again in full.
