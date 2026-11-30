@@ -1,6 +1,7 @@
 package io.github.outcast292.jvmupdater.cli;
 
 import io.github.outcast292.jvmupdater.Manifest;
+import io.github.outcast292.jvmupdater.Platform;
 import io.github.outcast292.jvmupdater.Publisher;
 import io.github.outcast292.jvmupdater.Signatures;
 import io.github.outcast292.jvmupdater.internal.Release;
@@ -30,11 +31,14 @@ public final class Main {
 
               jvm-updater publish --files <dir> --version <version> --feed <dir> --key <file|env:VAR>
                                   (--main-module <module/main.Class> | --main-class <main.Class>)
-                                  [--runtime <id>] [--jvm-arg <arg>]... [--no-latest]
+                                  [--runtime <id> | --runtime-dir <jlink image> [--platform <os-arch>]]
+                                  [--jvm-arg <arg>]... [--no-latest]
                   Signs the files as a release in the feed folder and points 'latest' at it.
+                  --runtime-dir ships a Java runtime with the release; the app then runs on it.
+                  --platform defaults to this machine's (such as linux-x64).
                   Upload the feed folder afterwards (aws s3 sync, rclone, ...).
 
-              jvm-updater verify <release-dir> --public-key <file|base64> [--runtime <id>]
+              jvm-updater verify <release-dir> --public-key <file|base64> [--runtime <id>] [--platform <os-arch>]
                   Checks the signature and every file of a release directory.
             """;
 
@@ -108,10 +112,22 @@ public final class Main {
         }
         manifest.runtime(options.optional("--runtime"));
         manifest.jvmArgs(options.all("--jvm-arg"));
+        String runtimeDir = options.optional("--runtime-dir");
+        if (runtimeDir == null && options.optional("--platform") != null) {
+            throw new UsageException("--platform goes with --runtime-dir");
+        }
+        if (runtimeDir != null) {
+            if (!Files.isRegularFile(Path.of(runtimeDir, "bin", "java")) && !Files.isRegularFile(Path.of(runtimeDir, "bin", "java.exe"))) {
+                throw new UsageException(runtimeDir + " is not a Java runtime (no bin/java)");
+            }
+            String platform = options.optional("--platform");
+            manifest.platform(platform != null ? platform : Platform.current());
+        }
 
         Path feed = Path.of(options.required("--feed"));
         Files.createDirectories(feed);
-        Path release = Publisher.publish(Path.of(options.required("--files")), manifest,
+        Path release = Publisher.publish(Path.of(options.required("--files")),
+                runtimeDir == null ? null : Path.of(runtimeDir), manifest,
                 Signatures.readPrivateKey(readKey(options.required("--key"))), feed);
         String version = release.getFileName().toString();
         if (!options.flag("--no-latest")) {
@@ -125,7 +141,7 @@ public final class Main {
         Path dir = Path.of(options.single());
         String keyText = options.required("--public-key");
         PublicKey key = Signatures.readPublicKey(Files.isRegularFile(Path.of(keyText)) ? Files.readString(Path.of(keyText)) : keyText);
-        Release release = Release.verify(dir, List.of(key), options.optional("--runtime"));
+        Release release = Release.verify(dir, List.of(key), options.optional("--runtime"), options.optional("--platform"));
         out.println("OK: " + release.version() + ", " + release.manifest().files().size() + " files");
         return 0;
     }

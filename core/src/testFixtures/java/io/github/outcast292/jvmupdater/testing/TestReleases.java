@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyPair;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /** Publishes small signed releases into a feed folder for tests. */
@@ -53,6 +54,37 @@ public final class TestReleases {
             customize.accept(builder);
             Files.createDirectories(feed);
             return Publisher.publish(source, builder, keys.getPrivate(), feed);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /**
+     * A release that brings a runtime made of {@code runtimeFiles} (paths inside the runtime, such
+     * as {@code bin/java}). {@code executables} get the executable bit where the file system has one.
+     */
+    public Path publishWithRuntime(String version, Map<String, byte[]> files, Map<String, byte[]> runtimeFiles,
+                                   Set<String> executables, String platform, Consumer<Manifest.Builder> customize) {
+        try {
+            Path source = Files.createDirectories(work.resolve(version));
+            for (Map.Entry<String, byte[]> file : files.entrySet()) {
+                Path target = source.resolve(file.getKey());
+                Files.createDirectories(target.getParent());
+                Files.write(target, file.getValue());
+            }
+            Path runtime = Files.createDirectories(work.resolve(version + "-runtime"));
+            for (Map.Entry<String, byte[]> file : runtimeFiles.entrySet()) {
+                Path target = runtime.resolve(file.getKey());
+                Files.createDirectories(target.getParent());
+                Files.write(target, file.getValue());
+                if (executables.contains(file.getKey())) {
+                    target.toFile().setExecutable(true, false);
+                }
+            }
+            Manifest.Builder builder = Manifest.builder(version).mainClass("test.Main").platform(platform);
+            customize.accept(builder);
+            Files.createDirectories(feed);
+            return Publisher.publish(source, runtime, builder, keys.getPrivate(), feed);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

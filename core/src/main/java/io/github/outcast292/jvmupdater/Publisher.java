@@ -5,10 +5,12 @@ import io.github.outcast292.jvmupdater.internal.Hashing;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitOption;
 import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermission;
 import java.security.PrivateKey;
 import java.util.ArrayList;
 import java.util.List;
@@ -31,10 +33,38 @@ public final class Publisher {
      * @return the release directory, which can also be shipped as an installer's baseline
      */
     public static Path publish(Path filesDir, Manifest.Builder manifest, PrivateKey key, Path feedDir) throws IOException {
-        List<Path> sources = listFiles(filesDir);
+        return publish(filesDir, null, manifest, key, feedDir);
+    }
+
+    /**
+     * Same, with a Java runtime for the release to run on: the jlink image {@code runtimeImage} is
+     * copied into the release's {@code runtime/} folder. Give the manifest the runtime's platform
+     * ({@link Manifest.Builder#platform}). Symbolic links in the image are replaced by the files they
+     * point to. Its programs are marked executable when this machine's file system says they are,
+     * so publish a Linux or macOS runtime from Linux or macOS.
+     *
+     * @param runtimeImage the runtime folder, or null for a release that runs on the installed runtime
+     */
+    public static Path publish(Path filesDir, Path runtimeImage, Manifest.Builder manifest, PrivateKey key,
+                               Path feedDir) throws IOException {
+        List<Path> sources = listFiles(filesDir, false);
         for (Path source : sources) {
             String path = filesDir.relativize(source).toString().replace(File.separatorChar, '/');
             manifest.file(path, Hashing.sha256(source), Files.size(source));
+        }
+        if (runtimeImage != null) {
+            if (Files.exists(filesDir.resolve(RUNTIME_DIR))) {
+                throw new IOException(filesDir.resolve(RUNTIME_DIR) + " is where the runtime goes; rename it");
+            }
+            manifest.runtimeDir(RUNTIME_DIR);
+            for (Path source : listFiles(runtimeImage, true)) {
+                String path = RUNTIME_DIR + "/" + runtimeImage.relativize(source).toString().replace(File.separatorChar, '/');
+                manifest.file(path, Hashing.sha256(source), Files.size(source));
+                if (isPosixExecutable(source)) {
+                    manifest.executable(path);
+                }
+                sources.add(source);
+            }
         }
         Manifest built = manifest.build();
 
@@ -66,14 +96,23 @@ public final class Publisher {
         Files.move(temp, feedDir.resolve(Layout.LATEST), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
     }
 
-    private static List<Path> listFiles(Path dir) throws IOException {
+    /** Folder of a release that holds the runtime it brings. */
+    public static final String RUNTIME_DIR = "runtime";
+
+    private static boolean isPosixExecutable(Path file) throws IOException {
+        PosixFileAttributeView view = Files.getFileAttributeView(file, PosixFileAttributeView.class);
+        return view != null && view.readAttributes().permissions().contains(PosixFilePermission.OWNER_EXECUTE);
+    }
+
+    private static List<Path> listFiles(Path dir, boolean followLinks) throws IOException {
         List<Path> files = new ArrayList<>();
-        try (Stream<Path> walk = Files.walk(dir)) {
+        FileVisitOption[] options = followLinks ? new FileVisitOption[]{FileVisitOption.FOLLOW_LINKS} : new FileVisitOption[0];
+        try (Stream<Path> walk = Files.walk(dir, options)) {
             for (Path path : (Iterable<Path>) walk.sorted()::iterator) {
-                if (Files.isSymbolicLink(path)) {
+                if (!followLinks && Files.isSymbolicLink(path)) {
                     throw new IOException("Symbolic links are not supported in a release: " + path);
                 }
-                if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+                if (Files.isRegularFile(path)) {
                     files.add(path);
                 }
             }
