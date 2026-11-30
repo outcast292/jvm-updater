@@ -201,7 +201,7 @@ Through [JitPack](https://jitpack.io/#outcast292/jvm-updater):
 
 ```groovy
 repositories { maven { url 'https://jitpack.io' } }
-dependencies { implementation 'com.github.outcast292.jvm-updater:jvm-updater-core:v0.1.0' }
+dependencies { implementation 'com.github.outcast292.jvm-updater:jvm-updater-core:v0.3.0' }
 ```
 
 The module name is `io.github.outcast292.jvmupdater`.
