@@ -70,4 +70,28 @@ class ReleaseTest {
         List<PublicKey> others = List.of(Signatures.generateKeyPair().getPublic());
         assertThrows(UpdateException.class, () -> Release.verify(release, others, null));
     }
+
+    private Path withRuntime(String platform) {
+        return releases.publishWithRuntime("2.0.0", Map.of("lib/a.jar", new byte[]{1}),
+                Map.of("bin/java", new byte[]{2}, "lib/modules", new byte[]{3}), java.util.Set.of("bin/java"), platform, b -> { });
+    }
+
+    @Test
+    void aReleaseWithItsOwnRuntimeStartsOnIt() throws IOException {
+        Path withRuntime = withRuntime(io.github.outcast292.jvmupdater.Platform.current());
+        Release verified = Release.verify(withRuntime, keys, "linux-x64-25");
+
+        assertEquals(withRuntime.resolve("files/runtime/bin/java"), verified.javaExecutable().orElseThrow());
+        assertEquals(java.util.Optional.empty(), Release.verify(release, keys, null).javaExecutable());
+    }
+
+    @Test
+    void refusesARuntimeForAnotherPlatformOrATamperedOne() throws IOException {
+        Path other = withRuntime("solaris-sparc");
+        assertThrows(UpdateException.class, () -> Release.verify(other, keys, null));
+        assertEquals("2.0.0", Release.verify(other, keys, null, null).version(), "no platform given: any");
+
+        Files.write(other.resolve("files/runtime/lib/modules"), new byte[]{9});
+        assertThrows(UpdateException.class, () -> Release.verify(other, keys, null, null));
+    }
 }

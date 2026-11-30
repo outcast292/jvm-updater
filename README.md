@@ -7,6 +7,7 @@ right away, the previous one comes back by itself.
 - No installer to run on each update, no admin rights.
 - Releases are signed with Ed25519; nothing unsigned or modified ever runs.
 - Only changed files are downloaded.
+- A release can bring its own Java runtime: new JDK versions and modules update like the rest.
 - Host releases anywhere: a public bucket (S3, B2, R2), GitHub Pages, any static web server, a
   folder. Or plug in your own source, for example a backend handing out private links.
 - Works with JavaFX, the module path or the class path. Java 21+, no dependencies.
@@ -73,6 +74,41 @@ folder make two channels.
 The `jvm-updater-<version>.jar` attached to each [GitHub release](../../releases) contains both
 the launcher and this command line.
 
+### Shipping the Java runtime with a release
+
+By default a release runs on the runtime the installer put on the machine, so a new JDK, a JDK
+security fix or a JDK module the app starts to use (`jdk.httpserver`, ...) needs a new installer.
+Give the release its own runtime instead, a `jlink` image, and it updates like the rest:
+
+```sh
+jlink --add-modules java.se,jdk.unsupported --strip-debug --no-header-files --no-man-pages \
+  --output build/runtime
+
+java -cp jvm-updater.jar io.github.outcast292.jvmupdater.cli.Main publish \
+  --files build/app --version 1.6.0 \
+  --main-module com.example.app/com.example.app.Main \
+  --runtime-dir build/runtime --platform linux-x64 \
+  --key env:RELEASE_KEY --feed build/feed
+```
+
+- The runtime goes into the release's `runtime/` folder and the app is started with its
+  `bin/java` (`javaw.exe` on Windows). Rolling back to the previous release also brings back the
+  runtime it ran on.
+- `--platform` (default: the machine running the command) says where the runtime runs:
+  `linux-x64`, `windows-x64`, `mac-aarch64`... Machines of another platform don't download it.
+  Publish a Linux or macOS runtime from Linux or macOS, so its programs keep their executable bit.
+- Machines download only the runtime files that changed. Releases installed side by side share
+  identical files through hard links, so three versions with the same runtime take the disk space
+  of one. The installer's baseline never shares its files: it stays intact as the last resort.
+- This is also how to move to a newer JDK, 21 to 25 for example: build the app for 25, publish it
+  with a JDK 25 runtime, and it runs on 25 while machines that haven't updated stay on 21. Each
+  release's `--jvm-arg`s go with its own runtime, so flags of the new JDK are fine. The launcher
+  keeps running on the installer's runtime, which only needs to be Java 21 or newer. A move to
+  another platform (x64 to ARM) still needs an installer.
+- Such a release is written as manifest format 2. Launchers older than this feature refuse it and
+  keep running what they have; the app's `Updater` doesn't even download it
+  (`Status.INCOMPATIBLE`). Machines need this launcher once, through one new installer.
+
 ## Using it from an app
 
 ### Zero code: update at start
@@ -105,7 +141,8 @@ if (updater.isPresent()) {
 ```
 
 `checkAndStage` takes a `ProgressListener` for a progress bar. `Status.INCOMPATIBLE` means the
-release needs another runtime (`--runtime` differs): only a new installer can bring it.
+release can't run here: it needs another installed runtime (`--runtime` differs), brings a runtime
+for another platform, or needs a newer launcher. Only a new installer can bring it.
 
 ### Private releases
 
@@ -139,7 +176,9 @@ jpackage --name myapp --input dist --main-jar jvm-updater.jar \
 
 where `dist/bundle` is a release directory from your feed. Build the runtime with `jlink` and
 only JDK modules (`java.se`, `jdk.unsupported`, ...): your libraries, JavaFX included, travel in
-the releases, so they update too. Only a new JDK needs a new installer.
+the releases, so they update too. When your releases bring their own runtime, the installer's
+runtime only runs the launcher and can be small: `java.base,java.logging,java.net.http` plus
+`jdk.crypto.ec` on Java 21 (Ed25519 lives there before Java 22).
 
 On Windows the app is started with `javaw`, so no console window opens.
 
@@ -167,7 +206,8 @@ the JDK's `jwebserver`.
 
 ## Limits
 
-- The Java runtime itself is not updated; ship a new installer for a new JDK.
+- The launcher itself is not updated: it runs on the installer's runtime. Its job is small (check
+  signatures, start the app, roll back), so a new launcher should rarely be needed.
 - A release that starts fine and misbehaves later is not rolled back automatically: publish a
   fixed, higher version.
 - Files are compared whole: a changed jar is downloaded again in full.

@@ -38,7 +38,8 @@ import java.util.stream.Collectors;
  *       release is marked bad and the previous one is started instead.</li>
  * </ul>
  *
- * Every release is checked (signature, runtime, each file's hash) before each start.
+ * Every release is checked (signature, runtime, each file's hash) before each start. A release
+ * that brings its own Java runtime runs on it; the others run on the launcher's runtime.
  */
 public final class Supervisor {
 
@@ -162,10 +163,17 @@ public final class Supervisor {
     private Outcome runAndWatch(Candidate candidate) throws IOException, InterruptedException {
         Release release = candidate.release();
         boolean trusted = candidate.baseline() || release.version().equals(store.read().current());
-        LOG.info("Starting " + release.version() + (candidate.baseline() ? " (baseline)" : ""));
+        List<String> command = command(release);
+        LOG.info("Starting " + release.version() + (candidate.baseline() ? " (baseline)" : "")
+                + " on " + command.getFirst());
+        try {
+            release.makeExecutable();
+        } catch (IOException e) {
+            LOG.log(Level.WARNING, "Could not make the runtime of " + release.version() + " executable", e);
+        }
 
         long started = System.nanoTime();
-        Process process = new ProcessBuilder(command(release, candidate.baseline())).inheritIO().start();
+        Process process = new ProcessBuilder(command).inheritIO().start();
         child.set(process);
         try {
             if (!process.waitFor(options.proveAfter().toMillis(), TimeUnit.MILLISECONDS)) {
@@ -195,11 +203,12 @@ public final class Supervisor {
         }
     }
 
-    private List<String> command(Release release, boolean baseline) {
+    List<String> command(Release release) {
         Manifest manifest = release.manifest();
         List<String> command = new ArrayList<>();
-        command.add(javaExecutable());
+        command.add(release.javaExecutable().map(Path::toString).orElseGet(Supervisor::javaExecutable));
         command.addAll(manifest.jvmArgs());
+        command.add("-D" + Updater.PROPERTY_FEATURES + "=" + Updater.FEATURE_RUNTIME_DIR);
         command.add("-D" + Updater.PROPERTY_ROOT + "=" + store.root());
         command.add("-D" + Updater.PROPERTY_VERSION + "=" + release.version());
         command.add("-D" + Updater.PROPERTY_APP_DIR + "=" + release.filesDir());
@@ -240,7 +249,8 @@ public final class Supervisor {
         }
         Updater.Builder builder = Updater.builder(options.root())
                 .runtime(options.runtime())
-                .baseline(options.baseline());
+                .baseline(options.baseline())
+                .launcherRunsOwnRuntime(true);
         options.trustedKeys().forEach(builder::trust);
         Updater updater = builder.build();
         HttpFeed feed = new HttpFeed(options.feed(), options.feedHeaders(), options.checkTimeout());

@@ -2,12 +2,16 @@ package io.github.outcast292.jvmupdater.launcher;
 
 import com.sun.net.httpserver.HttpServer;
 import io.github.outcast292.jvmupdater.DirectoryFeed;
+import io.github.outcast292.jvmupdater.Platform;
 import io.github.outcast292.jvmupdater.Signatures;
 import io.github.outcast292.jvmupdater.Updater;
+import io.github.outcast292.jvmupdater.internal.Release;
 import io.github.outcast292.jvmupdater.internal.Store;
 import io.github.outcast292.jvmupdater.testing.TestReleases;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayOutputStream;
@@ -16,12 +20,14 @@ import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 
@@ -70,7 +76,8 @@ class SupervisorTest {
 
     private void stage(String version) throws IOException {
         releases.setLatest(version);
-        Updater updater = Updater.builder(root).trust(releases.keys().getPublic()).baseline(baseline).build();
+        Updater updater = Updater.builder(root).trust(releases.keys().getPublic()).baseline(baseline)
+                .launcherRunsOwnRuntime(true).build();
         assertEquals(Updater.Status.STAGED, updater.checkAndStage(new DirectoryFeed(releases.feed())).status());
     }
 
@@ -232,5 +239,41 @@ class SupervisorTest {
         });
         server.start();
         return server;
+    }
+
+    private Path releaseWithRuntime(String version, Map<String, byte[]> runtime) {
+        return releases.publishWithRuntime(version, Map.of("lib/app.jar", appJar), runtime, Set.of("bin/java"),
+                Platform.current(), builder -> builder.mainClass(FixtureApp.class.getName())
+                        .jvmArgs(List.of("-Dfixture.marker=" + marker)));
+    }
+
+    @Test
+    void aReleaseWithItsOwnRuntimeIsStartedWithIt() throws IOException {
+        Path release = releaseWithRuntime("1.1.0", Map.of("bin/java", new byte[]{1}));
+        Supervisor supervisor = new Supervisor(options(Duration.ofSeconds(30), null, Duration.ofSeconds(5)));
+
+        List<String> command = supervisor.command(Release.verify(release, List.of(releases.keys().getPublic()), null));
+
+        assertEquals(release.resolve("files/runtime/bin/java").toString(), command.getFirst());
+        assertTrue(command.contains("-D" + Updater.PROPERTY_FEATURES + "=" + Updater.FEATURE_RUNTIME_DIR));
+        List<String> plain = supervisor.command(Release.verify(baseline, List.of(releases.keys().getPublic()), null));
+        assertEquals(Path.of(System.getProperty("java.home"), "bin").toString(), Path.of(plain.getFirst()).getParent().toString());
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void runsOnTheRuntimeItBringsAfterAnUpdate() throws IOException {
+        // A runtime whose java notes that it was used, then hands over to this JVM's java.
+        Path used = dir.resolve("runtime-used.txt");
+        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        String script = "#!/bin/sh\necho used >> '" + used + "'\nexec '" + java + "' \"$@\"\n";
+        releaseWithRuntime("1.1.0", Map.of("bin/java", script.getBytes(StandardCharsets.UTF_8)));
+        stage("1.1.0");
+
+        assertEquals(0, supervise());
+
+        assertEquals(List.of("1.1.0"), ran());
+        assertEquals(List.of("used"), Files.readAllLines(used));
+        assertEquals("1.1.0", state().current());
     }
 }

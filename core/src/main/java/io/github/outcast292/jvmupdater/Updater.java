@@ -51,13 +51,20 @@ public final class Updater {
     public static final String PROPERTY_RUNTIME = "jvmupdater.runtime";
     public static final String PROPERTY_BASELINE = "jvmupdater.baseline";
     public static final String PROPERTY_APP_DIR = "jvmupdater.app-dir";
+    /** What the launcher that started the app can do, comma separated (see {@link #FEATURE_RUNTIME_DIR}). */
+    public static final String PROPERTY_FEATURES = "jvmupdater.features";
+    /** The launcher starts a release on the runtime it brings ({@code runtime-dir}). */
+    public static final String FEATURE_RUNTIME_DIR = "runtime-dir";
 
     public enum Status {
         /** Nothing newer to install, or the newer version is already pending or known to fail. */
         UP_TO_DATE,
         /** A newer release was downloaded and checked; it runs after the next restart. */
         STAGED,
-        /** The newer release needs another runtime: only a new installer can bring it. */
+        /**
+         * The newer release can't run here: it needs another installed runtime, brings a runtime
+         * for another platform, or needs a newer launcher. Only a new installer can bring it.
+         */
         INCOMPATIBLE
     }
 
@@ -73,6 +80,7 @@ public final class Updater {
     private final String runtime;
     private final Path baseline;
     private final String runningVersion;
+    private final boolean launcherRunsOwnRuntime;
 
     private Updater(Builder builder) {
         if (builder.trustedKeys.isEmpty()) {
@@ -83,6 +91,7 @@ public final class Updater {
         this.runtime = builder.runtime;
         this.baseline = builder.baseline;
         this.runningVersion = builder.runningVersion;
+        this.launcherRunsOwnRuntime = builder.launcherRunsOwnRuntime;
     }
 
     public static Builder builder(Path root) {
@@ -98,7 +107,9 @@ public final class Updater {
         }
         Builder builder = builder(Path.of(root))
                 .runtime(System.getProperty(PROPERTY_RUNTIME))
-                .runningVersion(System.getProperty(PROPERTY_VERSION));
+                .runningVersion(System.getProperty(PROPERTY_VERSION))
+                .launcherRunsOwnRuntime(List.of(System.getProperty(PROPERTY_FEATURES, "").split(","))
+                        .contains(FEATURE_RUNTIME_DIR));
         for (String key : keys.split(",")) {
             if (!key.isBlank()) {
                 builder.trust(Signatures.readPublicKey(key));
@@ -170,6 +181,14 @@ public final class Updater {
             return new Result(Status.INCOMPATIBLE, version, version + " needs runtime "
                     + manifest.runtime().orElseThrow() + ", this one is " + runtime);
         }
+        if (manifest.platform().isPresent() && !manifest.platform().get().equals(Platform.current())) {
+            return new Result(Status.INCOMPATIBLE, version, version + " brings a runtime for "
+                    + manifest.platform().get() + ", this machine is " + Platform.current());
+        }
+        if (manifest.runtimeDir().isPresent() && !launcherRunsOwnRuntime) {
+            return new Result(Status.INCOMPATIBLE, version, version
+                    + " brings its own runtime; the installed launcher is too old to start it");
+        }
 
         stage(feed, manifest, manifestBytes, signature, state, progress);
         return new Result(Status.STAGED, version, "Downloaded " + version);
@@ -190,7 +209,10 @@ public final class Updater {
             Path target = files.resolve(entry.path());
             Files.createDirectories(target.getParent());
             Path copy = local.get(entry.sha256());
-            if (copy == null || !copyIfIntact(copy, target, entry)) {
+            // The baseline is what starts when everything else is broken: never share its files.
+            boolean link = copy != null && (baseline == null
+                    || !copy.toAbsolutePath().normalize().startsWith(baseline.toAbsolutePath().normalize()));
+            if (copy == null || !reuseIfIntact(copy, target, entry, link)) {
                 toDownload.add(entry);
                 counter.total += entry.size();
             }
@@ -200,6 +222,7 @@ public final class Updater {
                 write(in, files.resolve(entry.path()), entry, counter);
             }
         }
+        Release.makeExecutable(files, manifest);
         Files.write(part.resolve(Layout.MANIFEST), manifestBytes);
         Files.write(part.resolve(Layout.SIGNATURE), signature);
 
@@ -234,8 +257,25 @@ public final class Updater {
         return files;
     }
 
-    // The installed copy is not trusted either: it is hashed again while copying.
-    private static boolean copyIfIntact(Path source, Path target, Manifest.Entry entry) throws IOException {
+    /**
+     * Puts an installed file at {@code target}: a hard link when {@code link} and the file system
+     * allow it, so a runtime kept by three releases takes the disk space of one, else a copy. The
+     * installed file is not trusted either: it is hashed first.
+     */
+    private static boolean reuseIfIntact(Path source, Path target, Manifest.Entry entry, boolean link) throws IOException {
+        if (link) {
+            try {
+                if (Files.size(source) != entry.size() || !Hashing.sha256(source).equals(entry.sha256())) {
+                    return false;
+                }
+                Files.createLink(target, source);
+                return true;
+            } catch (IOException | UnsupportedOperationException | SecurityException e) {
+                // Another file system, a file in use on Windows, a file owned by another user
+                // (fs.protected_hardlinks): copy it instead.
+                Files.deleteIfExists(target);
+            }
+        }
         try (InputStream in = Files.newInputStream(source)) {
             write(in, target, entry, null);
             return true;
@@ -310,6 +350,7 @@ public final class Updater {
         private String runtime;
         private Path baseline;
         private String runningVersion;
+        private boolean launcherRunsOwnRuntime;
 
         private Builder(Path root) {
             this.root = Objects.requireNonNull(root);
@@ -335,6 +376,15 @@ public final class Updater {
 
         public Builder runningVersion(String version) {
             this.runningVersion = version == null ? null : Versions.requireValid(version);
+            return this;
+        }
+
+        /**
+         * Whether the launcher that starts the releases can start one on the runtime it brings.
+         * Off by default: such releases are then {@link Status#INCOMPATIBLE} and not downloaded.
+         */
+        public Builder launcherRunsOwnRuntime(boolean runsOwnRuntime) {
+            this.launcherRunsOwnRuntime = runsOwnRuntime;
             return this;
         }
 

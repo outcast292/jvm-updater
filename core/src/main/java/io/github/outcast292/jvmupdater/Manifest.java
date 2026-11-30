@@ -16,7 +16,7 @@ import java.util.regex.Pattern;
  * Describes one release: its version, how to start it and every file it contains.
  *
  * <p>The text form is what gets signed, so it is strict: UTF-8, one {@code key=value} per line,
- * {@code format=1} first, unknown keys refused. A launcher that doesn't know a newer format
+ * {@code format} first, unknown keys refused. A launcher that doesn't know a newer format
  * refuses the release instead of starting it the wrong way.
  *
  * <pre>
@@ -27,13 +27,29 @@ import java.util.regex.Pattern;
  * jvm-arg=-Xmx512m
  * file=&lt;sha256&gt; &lt;size&gt; lib/app.jar
  * </pre>
+ *
+ * <p>A release that brings its own Java runtime is written as format 2. It names its platform
+ * instead of a runtime, the folder holding the runtime, and the files that must be executable:
+ *
+ * <pre>
+ * format=2
+ * version=1.5.0
+ * platform=linux-x64
+ * runtime-dir=runtime
+ * main-module=com.example.app/com.example.app.Main
+ * exec=runtime/bin/java
+ * file=&lt;sha256&gt; &lt;size&gt; runtime/bin/java
+ * file=&lt;sha256&gt; &lt;size&gt; lib/app.jar
+ * </pre>
  */
 public final class Manifest {
 
-    public static final int FORMAT = 1;
+    /** Newest format this version reads. Releases without a runtime are still written as format 1. */
+    public static final int FORMAT = 2;
 
     private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
     private static final Pattern PATH_SEGMENT = Pattern.compile("[A-Za-z0-9._+-]+");
+    private static final Set<String> FORMAT_2_KEYS = Set.of("platform", "runtime-dir", "exec");
     private static final Pattern JAVA_NAME = Pattern.compile("[\\p{L}_$][\\p{L}\\p{N}_$]*(\\.[\\p{L}_$][\\p{L}\\p{N}_$]*)*");
 
     /** A file of the release, relative to its {@code files/} directory, always with {@code /}. */
@@ -55,17 +71,23 @@ public final class Manifest {
 
     private final String version;
     private final String runtime;
+    private final String platform;
+    private final String runtimeDir;
     private final String mainModule;
     private final String mainClass;
     private final List<String> jvmArgs;
+    private final List<String> executables;
     private final List<Entry> files;
 
     private Manifest(Builder builder) {
         this.version = Versions.requireValid(builder.version);
         this.runtime = builder.runtime;
+        this.platform = builder.platform;
+        this.runtimeDir = builder.runtimeDir;
         this.mainModule = builder.mainModule;
         this.mainClass = builder.mainClass;
         this.jvmArgs = List.copyOf(builder.jvmArgs);
+        this.executables = List.copyOf(builder.executables);
         this.files = List.copyOf(builder.files);
 
         if ((mainModule == null) == (mainClass == null)) {
@@ -89,10 +111,44 @@ public final class Manifest {
             }
         }
         Set<String> seen = new HashSet<>();
+        Set<String> paths = new HashSet<>();
         for (Entry entry : files) {
             // Lower case so two files can't collide on a case-insensitive file system.
             if (!seen.add(entry.path().toLowerCase(Locale.ROOT))) {
                 throw new IllegalArgumentException("Duplicate file: " + entry.path());
+            }
+            paths.add(entry.path());
+        }
+        checkRuntime(paths);
+    }
+
+    private void checkRuntime(Set<String> paths) {
+        if ((platform == null) != (runtimeDir == null)) {
+            throw new IllegalArgumentException("platform and runtime-dir go together");
+        }
+        if (runtimeDir == null) {
+            if (!executables.isEmpty()) {
+                throw new IllegalArgumentException("exec is only for a release with its own runtime");
+            }
+            return;
+        }
+        if (runtime != null) {
+            throw new IllegalArgumentException("A release with its own runtime-dir can't also require runtime " + runtime);
+        }
+        if (!PATH_SEGMENT.matcher(platform).matches()) {
+            throw new IllegalArgumentException("Invalid platform: " + platform);
+        }
+        checkPath(runtimeDir);
+        if (!paths.contains(runtimeDir + "/bin/java") && !paths.contains(runtimeDir + "/bin/java.exe")) {
+            throw new IllegalArgumentException(runtimeDir + "/bin/java is missing from the release");
+        }
+        Set<String> seen = new HashSet<>();
+        for (String path : executables) {
+            if (!paths.contains(path)) {
+                throw new IllegalArgumentException("exec names a file that is not in the release: " + path);
+            }
+            if (!seen.add(path)) {
+                throw new IllegalArgumentException("Duplicate exec: " + path);
             }
         }
     }
@@ -114,7 +170,7 @@ public final class Manifest {
         }
 
         Builder builder = null;
-        boolean formatSeen = false;
+        int format = 0;
         Set<String> singleKeys = new HashSet<>();
         int lineNumber = 0;
         for (String rawLine : text.split("\n", -1)) {
@@ -130,18 +186,21 @@ public final class Manifest {
             String key = line.substring(0, eq);
             String value = line.substring(eq + 1);
 
-            if (!formatSeen) {
+            if (format == 0) {
                 if (!key.equals("format")) {
-                    throw new IllegalArgumentException("Manifest must start with format=" + FORMAT);
+                    throw new IllegalArgumentException("Manifest must start with format=");
                 }
-                if (!value.equals(String.valueOf(FORMAT))) {
+                if (!value.equals("1") && !value.equals("2")) {
                     throw new IllegalArgumentException("Unsupported manifest format " + value
-                            + "; this version of jvm-updater reads format " + FORMAT);
+                            + "; this version of jvm-updater reads formats 1 to " + FORMAT);
                 }
-                formatSeen = true;
+                format = Integer.parseInt(value);
                 continue;
             }
-            if (!key.equals("jvm-arg") && !key.equals("file") && !singleKeys.add(key)) {
+            if (format < 2 && FORMAT_2_KEYS.contains(key)) {
+                throw new IllegalArgumentException("Line " + lineNumber + ": " + key + " needs format=2");
+            }
+            if (!key.equals("jvm-arg") && !key.equals("file") && !key.equals("exec") && !singleKeys.add(key)) {
                 throw new IllegalArgumentException("Duplicate key on line " + lineNumber + ": " + key);
             }
             if (key.equals("version")) {
@@ -156,6 +215,9 @@ public final class Manifest {
             }
             switch (key) {
                 case "runtime" -> builder.runtime(value);
+                case "platform" -> builder.platform(value);
+                case "runtime-dir" -> builder.runtimeDir(value);
+                case "exec" -> builder.executable(value);
                 case "main-module" -> builder.mainModule(value);
                 case "main-class" -> builder.mainClass(value);
                 case "jvm-arg" -> builder.jvmArg(value);
@@ -178,15 +240,24 @@ public final class Manifest {
         if (builder == null) {
             throw new IllegalArgumentException("Manifest has no version");
         }
-        return builder.build();
+        Manifest manifest = builder.build();
+        if (manifest.format() != format) {
+            throw new IllegalArgumentException("A release " + (format == 2 ? "without" : "with")
+                    + " its own runtime must be written as format " + manifest.format());
+        }
+        return manifest;
     }
 
     public byte[] toBytes() {
         StringBuilder out = new StringBuilder();
-        out.append("format=").append(FORMAT).append('\n');
+        out.append("format=").append(format()).append('\n');
         out.append("version=").append(version).append('\n');
         if (runtime != null) {
             out.append("runtime=").append(runtime).append('\n');
+        }
+        if (runtimeDir != null) {
+            out.append("platform=").append(platform).append('\n');
+            out.append("runtime-dir=").append(runtimeDir).append('\n');
         }
         if (mainModule != null) {
             out.append("main-module=").append(mainModule).append('\n');
@@ -195,6 +266,9 @@ public final class Manifest {
         }
         for (String arg : jvmArgs) {
             out.append("jvm-arg=").append(arg).append('\n');
+        }
+        for (String path : executables) {
+            out.append("exec=").append(path).append('\n');
         }
         for (Entry entry : files) {
             out.append("file=").append(entry.sha256()).append(' ').append(entry.size())
@@ -205,6 +279,26 @@ public final class Manifest {
 
     public String version() {
         return version;
+    }
+
+    /** 2 when the release brings its own runtime, else 1, so older launchers still read it. */
+    public int format() {
+        return runtimeDir == null ? 1 : 2;
+    }
+
+    /** Platform of the release's own runtime, such as {@code linux-x64}; empty when it has none. */
+    public Optional<String> platform() {
+        return Optional.ofNullable(platform);
+    }
+
+    /** Folder of the release, relative to its files, holding its own Java runtime. */
+    public Optional<String> runtimeDir() {
+        return Optional.ofNullable(runtimeDir);
+    }
+
+    /** Files that must be executable (the runtime's programs). */
+    public List<String> executables() {
+        return executables;
     }
 
     /** Runtime the release was built for, such as {@code linux-x64-25}. Empty means any. */
@@ -249,6 +343,9 @@ public final class Manifest {
     public static final class Builder {
         private final String version;
         private String runtime;
+        private String platform;
+        private String runtimeDir;
+        private final List<String> executables = new ArrayList<>();
         private String mainModule;
         private String mainClass;
         private final List<String> jvmArgs = new ArrayList<>();
@@ -260,6 +357,24 @@ public final class Manifest {
 
         public Builder runtime(String runtime) {
             this.runtime = runtime;
+            return this;
+        }
+
+        /** Platform of the runtime the release brings; see {@link #runtimeDir}. */
+        public Builder platform(String platform) {
+            this.platform = platform;
+            return this;
+        }
+
+        /** Folder of the release that holds its own Java runtime (a jlink image). */
+        public Builder runtimeDir(String runtimeDir) {
+            this.runtimeDir = runtimeDir;
+            return this;
+        }
+
+        /** A file of the release that must be executable, such as {@code runtime/bin/java}. */
+        public Builder executable(String path) {
+            executables.add(path);
             return this;
         }
 
