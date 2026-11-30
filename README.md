@@ -100,6 +100,11 @@ java -cp jvm-updater.jar io.github.outcast292.jvmupdater.cli.Main publish \
 - Machines download only the runtime files that changed. Releases installed side by side share
   identical files through hard links, so three versions with the same runtime take the disk space
   of one. The installer's baseline never shares its files: it stays intact as the last resort.
+- This is also how to move to a newer JDK, 21 to 25 for example: build the app for 25, publish it
+  with a JDK 25 runtime, and it runs on 25 while machines that haven't updated stay on 21. Each
+  release's `--jvm-arg`s go with its own runtime, so flags of the new JDK are fine. The launcher
+  keeps running on the installer's runtime, which only needs to be Java 21 or newer. A move to
+  another platform (x64 to ARM) still needs an installer.
 - Such a release is written as manifest format 2. Launchers older than this feature refuse it and
   keep running what they have; the app's `Updater` doesn't even download it
   (`Status.INCOMPATIBLE`). Machines need this launcher once, through one new installer.
