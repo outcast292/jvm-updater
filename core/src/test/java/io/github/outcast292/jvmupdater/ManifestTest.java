@@ -58,8 +58,8 @@ class ManifestTest {
     @Test
     void refusesNewerFormats() {
         var error = assertThrows(IllegalArgumentException.class,
-                () -> parse("format=2\nversion=1.0\nmain-class=a.Main\n"));
-        assertTrue(error.getMessage().contains("format 2"), error.getMessage());
+                () -> parse("format=3\nversion=1.0\nmain-class=a.Main\n"));
+        assertTrue(error.getMessage().contains("format 3"), error.getMessage());
     }
 
     @Test
@@ -117,5 +117,63 @@ class ManifestTest {
 
         Manifest any = Manifest.builder("1.0").mainClass("a.Main").build();
         assertTrue(any.runsOn("windows-x64-25"));
+    }
+
+    private static Manifest withRuntime() {
+        return Manifest.builder("1.5.0")
+                .platform("linux-x64")
+                .runtimeDir("runtime")
+                .mainModule("com.example.app/com.example.app.Main")
+                .executable("runtime/bin/java")
+                .file("runtime/bin/java", SHA_A, 10)
+                .file("lib/app.jar", SHA_B, 20)
+                .build();
+    }
+
+    @Test
+    void aReleaseWithItsOwnRuntimeIsFormat2() {
+        Manifest manifest = withRuntime();
+        byte[] bytes = manifest.toBytes();
+        assertTrue(new String(bytes, StandardCharsets.UTF_8).startsWith("format=2\nversion=1.5.0\nplatform=linux-x64\nruntime-dir=runtime\n"));
+
+        Manifest parsed = Manifest.parse(bytes);
+        assertArrayEquals(bytes, parsed.toBytes());
+        assertEquals(2, parsed.format());
+        assertEquals("linux-x64", parsed.platform().orElseThrow());
+        assertEquals("runtime", parsed.runtimeDir().orElseThrow());
+        assertEquals(List.of("runtime/bin/java"), parsed.executables());
+        assertTrue(parsed.runsOn("linux-x64-25"), "the installed runtime does not matter");
+    }
+
+    @Test
+    void aReleaseWithoutRuntimeStaysFormat1() {
+        assertTrue(new String(sample().toBytes(), StandardCharsets.UTF_8).startsWith("format=1\n"));
+        assertEquals(1, sample().format());
+    }
+
+    @Test
+    void runtimeKeysNeedFormat2AndARuntime() {
+        assertThrows(IllegalArgumentException.class,
+                () -> parse("format=1\nversion=1.0\nplatform=linux-x64\nmain-class=a.Main\n"));
+        assertThrows(IllegalArgumentException.class,
+                () -> parse("format=2\nversion=1.0\nmain-class=a.Main\n"));
+    }
+
+    @Test
+    void checksTheRuntimeItBrings() {
+        String file = "file=" + SHA_A + " 1 runtime/bin/java\n";
+        String base = "format=2\nversion=1.0\nplatform=linux-x64\nruntime-dir=runtime\nmain-class=a.Main\n";
+        assertEquals("runtime", parse(base + file).runtimeDir().orElseThrow());
+
+        assertThrows(IllegalArgumentException.class, () -> parse(base), "no java in the runtime");
+        assertThrows(IllegalArgumentException.class,
+                () -> parse(base.replace("platform=linux-x64\n", "") + file), "no platform");
+        assertThrows(IllegalArgumentException.class,
+                () -> parse(base.replace("platform=linux-x64\n", "platform=linux-x64\nruntime=linux-x64-25\n") + file),
+                "both an installed runtime and its own");
+        assertThrows(IllegalArgumentException.class,
+                () -> parse(base + "exec=runtime/bin/missing\n" + file), "exec of a file not in the release");
+        assertThrows(IllegalArgumentException.class,
+                () -> parse(base.replace("runtime-dir=runtime", "runtime-dir=../x") + file), "runtime outside the release");
     }
 }
