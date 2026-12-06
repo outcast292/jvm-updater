@@ -99,6 +99,12 @@ public final class Supervisor {
     public int run() {
         checkFeed();
         while (true) {
+            // Before each start, the first one included: a release staged by the feed check above
+            // or while the app ran may carry a newer launcher, which should be the one to start it.
+            if (underStub && pendingCarriesNewerLauncher()) {
+                LOG.info("The next release carries a newer launcher; handing back to the installed launcher");
+                return Updater.HANDOFF_EXIT_CODE;
+            }
             Optional<Candidate> candidate = chooseRelease();
             if (candidate.isEmpty()) {
                 LOG.severe("No valid release to start, not even the baseline in " + options.baseline());
@@ -119,10 +125,6 @@ public final class Supervisor {
             }
             if (outcome.code() != Updater.RESTART_EXIT_CODE) {
                 return outcome.code();
-            }
-            if (underStub && pendingCarriesNewerLauncher()) {
-                LOG.info("The next release carries a newer launcher; handing back to the installed launcher");
-                return Updater.HANDOFF_EXIT_CODE;
             }
             if (tooManyRestarts()) {
                 LOG.severe("The app asked to restart more than " + MAX_RESTARTS_PER_MINUTE + " times in a minute; stopping");
