@@ -134,18 +134,31 @@ public final class Supervisor {
     }
 
     boolean pendingCarriesNewerLauncher() {
+        String pending;
+        Set<String> bad;
         try {
-            String pending = store.read().pending();
-            if (pending == null) {
-                return false;
-            }
-            Set<String> bad = store.badLaunchers();
-            Optional<Manifest> manifest = Release.peek(store.versionDir(pending));
-            return manifest.flatMap(Manifest::launcherVersion)
-                    .filter(launcher -> Versions.isNewer(launcher, version))
-                    .filter(launcher -> !bad.contains(launcher))
-                    .isPresent();
+            pending = store.read().pending();
+            bad = store.badLaunchers();
         } catch (IOException e) {
+            return false;
+        }
+        if (pending == null) {
+            return false;
+        }
+        Path dir = store.versionDir(pending);
+        Optional<Manifest> manifest = Release.peek(dir).filter(m -> m.launcherVersion()
+                .filter(launcher -> Versions.isNewer(launcher, version) && !bad.contains(launcher))
+                .isPresent());
+        if (manifest.isEmpty()) {
+            return false;
+        }
+        // Check the jar as the stub does. If the stub would skip it, handing back only gets this
+        // launcher started again; starting the release here runs the full check, which marks it bad.
+        try {
+            Release.verifyFile(dir, installedKeys(), manifest.get().launcherPath().orElseThrow());
+            return true;
+        } catch (IOException e) {
+            LOG.warning("Not handing back for the launcher of " + pending + ": " + e.getMessage());
             return false;
         }
     }

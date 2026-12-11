@@ -5,6 +5,7 @@ import io.github.outcast292.jvmupdater.Manifest;
 import io.github.outcast292.jvmupdater.Publisher;
 import io.github.outcast292.jvmupdater.Signatures;
 import io.github.outcast292.jvmupdater.Updater;
+import io.github.outcast292.jvmupdater.internal.Release;
 import io.github.outcast292.jvmupdater.internal.Store;
 import io.github.outcast292.jvmupdater.testing.TestReleases;
 import org.junit.jupiter.api.BeforeEach;
@@ -26,6 +27,7 @@ import java.util.jar.JarOutputStream;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class StubTest {
@@ -185,6 +187,21 @@ class StubTest {
         assertTrue(!new Supervisor(options, "9.0.0", true).pendingCarriesNewerLauncher());
         new Store(root).markLauncherBad("9.0.0");
         assertTrue(!new Supervisor(options, "1.0.0", true).pendingCarriesNewerLauncher());
+    }
+
+    @Test
+    void aChangedLauncherJarIsNotHandedBackToAndItsReleaseIsMarkedBad() throws IOException {
+        stageWithLauncher("1.1.0", launcherJar("9.0.0", false), "9.0.0");
+        Path installed = new Store(root).versionDir("1.1.0");
+        String launcherPath = Release.peek(installed).orElseThrow().launcherPath().orElseThrow();
+        Files.write(installed.resolve("files").resolve(launcherPath), new byte[]{0});
+        Options options = Options.parse(new String[]{"--root", root.toString(), "--baseline", baseline.toString(),
+                "--public-key", Signatures.toBase64(releases.keys().getPublic())});
+
+        assertFalse(new Supervisor(options, "1.0.0", true).pendingCarriesNewerLauncher());
+        assertEquals(0, stub("1.0.0").run());
+        assertEquals(List.of("1.0.0"), ran());
+        assertTrue(new Store(root).read().bad().contains("1.1.0"));
     }
 
     @Test
