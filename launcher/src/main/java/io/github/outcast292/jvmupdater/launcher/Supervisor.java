@@ -98,12 +98,17 @@ public final class Supervisor {
     /** Runs releases until one exits for good; returns the exit code to use. */
     public int run() {
         checkFeed();
+        boolean restarting = false;
         while (true) {
             // Before each start, the first one included: a release staged by the feed check above
             // or while the app ran may carry a newer launcher, which should be the one to start it.
             if (underStub && pendingCarriesNewerLauncher()) {
                 LOG.info("The next release carries a newer launcher; handing back to the installed launcher");
                 return Updater.HANDOFF_EXIT_CODE;
+            }
+            if (restarting && tooManyRestarts()) {
+                LOG.severe("The app asked to restart more than " + MAX_RESTARTS_PER_MINUTE + " times in a minute; stopping");
+                return 1;
             }
             Optional<Candidate> candidate = chooseRelease();
             if (candidate.isEmpty()) {
@@ -120,16 +125,10 @@ public final class Supervisor {
                 Thread.currentThread().interrupt();
                 return 1;
             }
-            if (outcome.rolledBack()) {
-                continue;
-            }
-            if (outcome.code() != Updater.RESTART_EXIT_CODE) {
+            if (!outcome.rolledBack() && outcome.code() != Updater.RESTART_EXIT_CODE) {
                 return outcome.code();
             }
-            if (tooManyRestarts()) {
-                LOG.severe("The app asked to restart more than " + MAX_RESTARTS_PER_MINUTE + " times in a minute; stopping");
-                return 1;
-            }
+            restarting = !outcome.rolledBack();
         }
     }
 
