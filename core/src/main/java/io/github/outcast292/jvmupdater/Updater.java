@@ -53,6 +53,11 @@ public final class Updater {
 
     /** Set on a launcher started by the installed one: the installed launcher's version. */
     public static final String PROPERTY_BOOTSTRAP = "jvmupdater.bootstrap";
+    /**
+     * Set to {@code true} on a launcher started right after a hand-off: the launcher that handed back
+     * has just checked the feed, so this one starts the app without checking again.
+     */
+    public static final String PROPERTY_FEED_CHECKED = "jvmupdater.feed-checked";
 
     public static final String PROPERTY_ROOT = "jvmupdater.root";
     public static final String PROPERTY_VERSION = "jvmupdater.version";

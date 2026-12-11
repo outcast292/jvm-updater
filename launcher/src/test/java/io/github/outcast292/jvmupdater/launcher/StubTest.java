@@ -1,10 +1,12 @@
 package io.github.outcast292.jvmupdater.launcher;
 
+import com.sun.net.httpserver.HttpServer;
 import io.github.outcast292.jvmupdater.DirectoryFeed;
 import io.github.outcast292.jvmupdater.Manifest;
 import io.github.outcast292.jvmupdater.Publisher;
 import io.github.outcast292.jvmupdater.Signatures;
 import io.github.outcast292.jvmupdater.Updater;
+import io.github.outcast292.jvmupdater.internal.Release;
 import io.github.outcast292.jvmupdater.internal.Store;
 import io.github.outcast292.jvmupdater.testing.TestReleases;
 import org.junit.jupiter.api.BeforeEach;
@@ -17,8 +19,10 @@ import java.io.InputStream;
 import java.net.URISyntaxException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.jar.Attributes;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
@@ -26,6 +30,7 @@ import java.util.jar.JarOutputStream;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class StubTest {
@@ -109,17 +114,22 @@ class StubTest {
         }
     }
 
-    private void stageWithLauncher(String version, Path launcher, String launcherVersion) throws IOException {
+    private void publishWithLauncher(String version, Path launcher, String launcherVersion) {
         releases.publish(version, Map.of("lib/app.jar", appJar), new Publisher.Extras(null, launcher, launcherVersion, null),
                 releases.keys().getPrivate(), this::app);
         releases.setLatest(version);
+    }
+
+    private void stageWithLauncher(String version, Path launcher, String launcherVersion) throws IOException {
+        publishWithLauncher(version, launcher, launcherVersion);
         Updater updater = Updater.builder(root).trust(releases.keys().getPublic()).baseline(baseline).build();
         assertEquals(Updater.Status.STAGED, updater.checkAndStage(new DirectoryFeed(releases.feed())).status());
     }
 
-    private Stub stub(String version) {
-        List<String> args = List.of("--root", root.toString(), "--baseline", baseline.toString(),
-                "--public-key", Signatures.toBase64(releases.keys().getPublic()), "--prove-after", "30s");
+    private Stub stub(String version, String... extraArgs) {
+        List<String> args = new ArrayList<>(List.of("--root", root.toString(), "--baseline", baseline.toString(),
+                "--public-key", Signatures.toBase64(releases.keys().getPublic()), "--prove-after", "30s"));
+        args.addAll(List.of(extraArgs));
         return new Stub(Options.parse(args.toArray(String[]::new)), args, version);
     }
 
@@ -168,11 +178,30 @@ class StubTest {
     @Test
     void theHandOffKeepsTheArgumentsAndTellsTheLauncherWhoStartedIt() throws IOException {
         Path jar = dir.resolve("l.jar");
-        List<String> command = stub("1.0.0").command(jar);
+        List<String> command = stub("1.0.0").command(jar, false);
 
         assertTrue(command.contains("-D" + Updater.PROPERTY_BOOTSTRAP + "=1.0.0"));
+        assertFalse(command.contains("-D" + Updater.PROPERTY_FEED_CHECKED + "=true"));
         assertEquals(List.of("-cp", jar.toString(), Supervisor.class.getName(), "--root"),
                 command.subList(command.indexOf("-cp"), command.indexOf("-cp") + 4));
+        assertTrue(stub("1.0.0").command(jar, true).contains("-D" + Updater.PROPERTY_FEED_CHECKED + "=true"));
+    }
+
+    @Test
+    void aLauncherStagedFromTheFeedAtStartStartsTheAppWithoutCheckingTheFeedAgain() throws IOException {
+        publishWithLauncher("1.1.0", launcherJar("9.0.0", false), "9.0.0");
+        List<String> requests = new CopyOnWriteArrayList<>();
+        HttpServer server = SupervisorTest.serve(releases.feed(), 0, requests);
+        try {
+            String feed = "http://127.0.0.1:" + server.getAddress().getPort() + "/";
+            assertEquals(0, stub("1.0.0", "--feed", feed, "--check-timeout", "10s").run());
+        } finally {
+            server.stop(0);
+        }
+
+        assertEquals(List.of("1.1.0"), ran());
+        assertEquals("9.0.0", new Store(root).provenLauncher(), "the built-in staged it and handed over to 9.0.0");
+        assertEquals(1, requests.stream().filter(requests.getFirst()::equals).count(), "one feed check: " + requests);
     }
 
     @Test
@@ -185,6 +214,21 @@ class StubTest {
         assertTrue(!new Supervisor(options, "9.0.0", true).pendingCarriesNewerLauncher());
         new Store(root).markLauncherBad("9.0.0");
         assertTrue(!new Supervisor(options, "1.0.0", true).pendingCarriesNewerLauncher());
+    }
+
+    @Test
+    void aChangedLauncherJarIsNotHandedBackToAndItsReleaseIsMarkedBad() throws IOException {
+        stageWithLauncher("1.1.0", launcherJar("9.0.0", false), "9.0.0");
+        Path installed = new Store(root).versionDir("1.1.0");
+        String launcherPath = Release.peek(installed).orElseThrow().launcherPath().orElseThrow();
+        Files.write(installed.resolve("files").resolve(launcherPath), new byte[]{0});
+        Options options = Options.parse(new String[]{"--root", root.toString(), "--baseline", baseline.toString(),
+                "--public-key", Signatures.toBase64(releases.keys().getPublic())});
+
+        assertFalse(new Supervisor(options, "1.0.0", true).pendingCarriesNewerLauncher());
+        assertEquals(0, stub("1.0.0").run());
+        assertEquals(List.of("1.0.0"), ran());
+        assertTrue(new Store(root).read().bad().contains("1.1.0"));
     }
 
     @Test

@@ -53,24 +53,32 @@ public final class Supervisor {
     private final Store store;
     private final String version;
     private final boolean underStub;
+    private final boolean feedChecked;
     private final AtomicReference<Process> child = new AtomicReference<>();
     private final Deque<Long> restarts = new ArrayDeque<>();
 
     public Supervisor(Options options) {
-        this(options, ownVersion(), System.getProperty(Updater.PROPERTY_BOOTSTRAP) != null);
+        this(options, ownVersion(), System.getProperty(Updater.PROPERTY_BOOTSTRAP) != null,
+                Boolean.getBoolean(Updater.PROPERTY_FEED_CHECKED));
+    }
+
+    Supervisor(Options options, String version, boolean underStub) {
+        this(options, version, underStub, false);
     }
 
     /**
-     * @param version   this launcher's version
-     * @param underStub started by the installed {@link Stub}: records itself as proven once a release
-     *                  is kept, and exits with {@link Updater#HANDOFF_EXIT_CODE} to let the stub start
-     *                  a newer launcher
+     * @param version     this launcher's version
+     * @param underStub   started by the installed {@link Stub}: records itself as proven once a release
+     *                    is kept, and exits with {@link Updater#HANDOFF_EXIT_CODE} to let the stub start
+     *                    a newer launcher
+     * @param feedChecked the launcher that handed back has just checked the feed: don't check it again
      */
-    Supervisor(Options options, String version, boolean underStub) {
+    Supervisor(Options options, String version, boolean underStub, boolean feedChecked) {
         this.options = options;
         this.store = new Store(options.root());
         this.version = version;
         this.underStub = underStub;
+        this.feedChecked = feedChecked;
     }
 
     /** Version of this launcher's jar, or 0.0.0 when it runs from classes (tests). */
@@ -97,13 +105,20 @@ public final class Supervisor {
 
     /** Runs releases until one exits for good; returns the exit code to use. */
     public int run() {
-        checkFeed();
+        if (!feedChecked) {
+            checkFeed();
+        }
+        boolean restarting = false;
         while (true) {
             // Before each start, the first one included: a release staged by the feed check above
             // or while the app ran may carry a newer launcher, which should be the one to start it.
             if (underStub && pendingCarriesNewerLauncher()) {
                 LOG.info("The next release carries a newer launcher; handing back to the installed launcher");
                 return Updater.HANDOFF_EXIT_CODE;
+            }
+            if (restarting && tooManyRestarts()) {
+                LOG.severe("The app asked to restart more than " + MAX_RESTARTS_PER_MINUTE + " times in a minute; stopping");
+                return 1;
             }
             Optional<Candidate> candidate = chooseRelease();
             if (candidate.isEmpty()) {
@@ -120,32 +135,39 @@ public final class Supervisor {
                 Thread.currentThread().interrupt();
                 return 1;
             }
-            if (outcome.rolledBack()) {
-                continue;
-            }
-            if (outcome.code() != Updater.RESTART_EXIT_CODE) {
+            if (!outcome.rolledBack() && outcome.code() != Updater.RESTART_EXIT_CODE) {
                 return outcome.code();
             }
-            if (tooManyRestarts()) {
-                LOG.severe("The app asked to restart more than " + MAX_RESTARTS_PER_MINUTE + " times in a minute; stopping");
-                return 1;
-            }
+            restarting = !outcome.rolledBack();
         }
     }
 
     boolean pendingCarriesNewerLauncher() {
+        String pending;
+        Set<String> bad;
         try {
-            String pending = store.read().pending();
-            if (pending == null) {
-                return false;
-            }
-            Set<String> bad = store.badLaunchers();
-            Optional<Manifest> manifest = Release.peek(store.versionDir(pending));
-            return manifest.flatMap(Manifest::launcherVersion)
-                    .filter(launcher -> Versions.isNewer(launcher, version))
-                    .filter(launcher -> !bad.contains(launcher))
-                    .isPresent();
+            pending = store.read().pending();
+            bad = store.badLaunchers();
         } catch (IOException e) {
+            return false;
+        }
+        if (pending == null) {
+            return false;
+        }
+        Path dir = store.versionDir(pending);
+        Optional<Manifest> manifest = Release.peek(dir).filter(m -> m.launcherVersion()
+                .filter(launcher -> Versions.isNewer(launcher, version) && !bad.contains(launcher))
+                .isPresent());
+        if (manifest.isEmpty()) {
+            return false;
+        }
+        // Check the jar as the stub does. If the stub would skip it, handing back only gets this
+        // launcher started again; starting the release here runs the full check, which marks it bad.
+        try {
+            Release.verifyFile(dir, installedKeys(), manifest.get().launcherPath().orElseThrow());
+            return true;
+        } catch (IOException e) {
+            LOG.warning("Not handing back for the launcher of " + pending + ": " + e.getMessage());
             return false;
         }
     }
