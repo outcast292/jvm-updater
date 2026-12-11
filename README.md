@@ -162,11 +162,14 @@ java -cp jvm-updater.jar io.github.outcast292.jvmupdater.cli.Main publish \
   on Java 21.
 - A launcher that fails before it has kept a release (doesn't start, can't start the app) is marked
   bad and never tried again; the stub runs its own built-in launcher instead, in the same start.
-- When the app restarts onto a release carrying a newer launcher, the running launcher exits with
-  76 and the stub hands over to the new one right away.
+- Before any start, the first one included, a launcher whose pending release carries a newer
+  launcher (checked like the stub checks it) exits with 76, and the stub hands over to the new one
+  right away. That covers a release staged by the feed check at start as well as an app restart.
 - The hand-off is a contract every launcher keeps: the launcher's `Supervisor` is started with the
   stub's arguments and `-Djvmupdater.bootstrap=<stub version>`, records `launcher=<version>` in
-  `state` once it has kept a release, and exits 76 to hand back.
+  `state` once it has kept a release, and exits 76 to hand back. Right after a hand-off the stub
+  also passes `-Djvmupdater.feed-checked=true`, and the launcher starts the app without checking
+  the feed again.
 
 ### Rotating and revoking keys
 
