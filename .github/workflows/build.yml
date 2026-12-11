@@ -33,29 +33,72 @@ jobs:
           name: test-reports-${{ matrix.os }}
           path: '*/build/reports/tests/'
 
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
+  # A green push to main is tagged here, the version chosen from the commits since the last tag:
+  # feat -> minor, "!:" or BREAKING CHANGE -> major, only docs/ci/chore/test/build/style/refactor
+  # -> no release, anything else -> patch. A tag pushed with the workflow token starts no new run,
+  # so the release job below runs in this one.
+  tag:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      version: ${{ steps.next.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: next
+        run: |
+          last=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || echo v0.0.0)
+          log=$(git log --format='%s%n%b' "$last"..HEAD)
+          subjects=$(git log --format='%s' "$last"..HEAD)
+          if [ -z "$subjects" ] || ! echo "$subjects" | grep -qvE '^(docs|ci|chore|test|build|style|refactor)(\(.*\))?: '; then
+            echo "Nothing to release since $last"
+            exit 0
+          fi
+          IFS=. read -r major minor patch <<< "${last#v}"
+          if echo "$log" | grep -qE '^[a-z]+(\(.*\))?!: |^BREAKING CHANGE'; then
+            major=$((major + 1)); minor=0; patch=0
+          elif echo "$subjects" | grep -qE '^feat(\(.*\))?: '; then
+            minor=$((minor + 1)); patch=0
+          else
+            patch=$((patch + 1))
+          fi
+          version="v$major.$minor.$patch"
+          git tag "$version"
+          git push origin "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  release:
+    # A tag pushed by hand, or the one the tag job just made.
+    if: always() && needs.test.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || needs.tag.outputs.version != '')
+    needs: [test, tag]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.tag.outputs.version || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v4
-      - run: ./gradlew assemble -PreleaseVersion="${GITHUB_REF_NAME#v}"
+      - run: ./gradlew assemble -PreleaseVersion="${TAG#v}"
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          version="${TAG#v}"
           cp "launcher/build/libs/launcher-${version}-all.jar" "jvm-updater-${version}.jar"
           # The release may already exist, written by hand: then only attach the jar.
-          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "jvm-updater-${version}.jar" --clobber
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "jvm-updater-${version}.jar" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" "jvm-updater-${version}.jar" --generate-notes
+            gh release create "$TAG" "jvm-updater-${version}.jar" --generate-notes
           fi
