@@ -27,8 +27,8 @@ import java.util.logging.Logger;
  * when there is none or that launcher fails before it ever kept a release.
  *
  * <p>The hand-off is a contract every launcher keeps: the newer launcher's {@code Supervisor} is
- * started on this JVM's runtime with the same arguments and {@code -Djvmupdater.bootstrap=<version>};
- * it records itself in {@code state} once it has kept a release, and exits with
+ * started on this JVM's runtime with the same arguments and {@code -Djvmupdater.bootstrap=<version>},
+ * plus {@code -Djvmupdater.feed-checked=true} right after a hand-off; it records itself in {@code state} once it has kept a release, and exits with
  * {@link Updater#HANDOFF_EXIT_CODE} when the next release carries an even newer launcher.
  */
 public final class Stub {
@@ -73,15 +73,18 @@ public final class Stub {
     }
 
     int run() {
+        // A launcher hands back right after a feed check (at start, or once the app staged an update).
+        boolean feedChecked = false;
         for (int handoffs = 0; ; handoffs++) {
             Optional<Launcher> next = handoffs < MAX_HANDOFFS ? newestLauncher() : Optional.empty();
             if (next.isEmpty()) {
-                Supervisor supervisor = new Supervisor(options, version, handoffs < MAX_HANDOFFS);
+                Supervisor supervisor = new Supervisor(options, version, handoffs < MAX_HANDOFFS, feedChecked);
                 builtIn.set(supervisor);
                 int code = supervisor.run();
                 if (code != Updater.HANDOFF_EXIT_CODE) {
                     return code;
                 }
+                feedChecked = true;
                 continue;
             }
             String launcherVersion = next.get().version();
@@ -89,7 +92,7 @@ public final class Stub {
             try {
                 LOG.info("Handing over to launcher " + launcherVersion + " of release " + next.get().release());
                 releaseLog();
-                Process process = new ProcessBuilder(command(next.get().jar())).inheritIO().start();
+                Process process = new ProcessBuilder(command(next.get().jar(), feedChecked)).inheritIO().start();
                 launcher.set(process);
                 code = process.waitFor();
             } catch (IOException e) {
@@ -102,6 +105,7 @@ public final class Stub {
                 takeLog();
             }
             if (code == Updater.HANDOFF_EXIT_CODE) {
+                feedChecked = true;
                 continue;
             }
             if (code != 0 && !launcherVersion.equals(proven())) {
@@ -146,11 +150,14 @@ public final class Stub {
         return Optional.empty();
     }
 
-    List<String> command(Path jar) {
+    List<String> command(Path jar, boolean feedChecked) {
         List<String> command = new ArrayList<>();
         command.add(javaExecutable());
         command.add("-Xmx" + Math.max(16, Runtime.getRuntime().maxMemory() >> 20) + "m");
         command.add("-D" + Updater.PROPERTY_BOOTSTRAP + "=" + version);
+        if (feedChecked) {
+            command.add("-D" + Updater.PROPERTY_FEED_CHECKED + "=true");
+        }
         command.add("-cp");
         command.add(jar.toString());
         command.add(Supervisor.class.getName());

@@ -53,24 +53,32 @@ public final class Supervisor {
     private final Store store;
     private final String version;
     private final boolean underStub;
+    private final boolean feedChecked;
     private final AtomicReference<Process> child = new AtomicReference<>();
     private final Deque<Long> restarts = new ArrayDeque<>();
 
     public Supervisor(Options options) {
-        this(options, ownVersion(), System.getProperty(Updater.PROPERTY_BOOTSTRAP) != null);
+        this(options, ownVersion(), System.getProperty(Updater.PROPERTY_BOOTSTRAP) != null,
+                Boolean.getBoolean(Updater.PROPERTY_FEED_CHECKED));
+    }
+
+    Supervisor(Options options, String version, boolean underStub) {
+        this(options, version, underStub, false);
     }
 
     /**
-     * @param version   this launcher's version
-     * @param underStub started by the installed {@link Stub}: records itself as proven once a release
-     *                  is kept, and exits with {@link Updater#HANDOFF_EXIT_CODE} to let the stub start
-     *                  a newer launcher
+     * @param version     this launcher's version
+     * @param underStub   started by the installed {@link Stub}: records itself as proven once a release
+     *                    is kept, and exits with {@link Updater#HANDOFF_EXIT_CODE} to let the stub start
+     *                    a newer launcher
+     * @param feedChecked the launcher that handed back has just checked the feed: don't check it again
      */
-    Supervisor(Options options, String version, boolean underStub) {
+    Supervisor(Options options, String version, boolean underStub, boolean feedChecked) {
         this.options = options;
         this.store = new Store(options.root());
         this.version = version;
         this.underStub = underStub;
+        this.feedChecked = feedChecked;
     }
 
     /** Version of this launcher's jar, or 0.0.0 when it runs from classes (tests). */
@@ -97,7 +105,9 @@ public final class Supervisor {
 
     /** Runs releases until one exits for good; returns the exit code to use. */
     public int run() {
-        checkFeed();
+        if (!feedChecked) {
+            checkFeed();
+        }
         boolean restarting = false;
         while (true) {
             // Before each start, the first one included: a release staged by the feed check above

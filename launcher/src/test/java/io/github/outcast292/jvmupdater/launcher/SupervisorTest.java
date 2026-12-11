@@ -28,6 +28,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 
@@ -221,9 +222,15 @@ class SupervisorTest {
     }
 
     private static HttpServer serve(Path feed, long delayMs) throws IOException {
+        return serve(feed, delayMs, new CopyOnWriteArrayList<>());
+    }
+
+    /** Serves {@code feed} over HTTP, adding each requested path to {@code requests}. */
+    static HttpServer serve(Path feed, long delayMs, List<String> requests) throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.createContext("/", exchange -> {
             try (exchange) {
+                requests.add(exchange.getRequestURI().getPath());
                 Thread.sleep(delayMs);
                 Path file = feed.resolve(exchange.getRequestURI().getPath().substring(1));
                 if (!Files.isRegularFile(file)) {
